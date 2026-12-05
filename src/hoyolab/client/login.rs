@@ -441,10 +441,12 @@ fn nonce() -> Result<(u64, String)> {
 
 /// genshin.py `generate_app_login_ds(body)`: `t,r,md5(salt=…&t=…&r=…&b={compact body}&q=)`.
 fn app_login_ds(timestamp: u64, nonce: &str, body: &str) -> String {
-    // MD5 is required by HoYoverse's DS protocol, not used for security here.
-    let hash = md5::compute(format!(
+    // MD5 is required by HoYoverse's DS protocol, not used for security here. The input
+    // holds the encrypted login, which HoYoverse would accept again: overwrite it.
+    let input = Zeroizing::new(format!(
         "salt={APP_LOGIN_SALT}&t={timestamp}&r={nonce}&b={body}&q="
     ));
+    let hash = md5::compute(input.as_bytes());
     format!("{timestamp},{nonce},{hash:x}")
 }
 

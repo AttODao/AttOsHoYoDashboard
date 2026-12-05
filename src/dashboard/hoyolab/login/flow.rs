@@ -66,14 +66,14 @@ impl<L: LoginGateway, G: Gateway> Logins<L, G> {
                     // Asked again right after a result: that result did not pass.
                     Err(self.keep(hold, attempt, LoginError::CaptchaFailed))
                 } else {
-                    Ok(self.wait(hold, attempt))
+                    self.wait(hold, attempt)
                 }
             }
             Ok(LoginAnswer::Email(ticket)) => {
                 // HoYoverse emails the first code itself.
                 attempt.step = Step::EmailCode { ticket };
                 attempt.resend_at = Some(resend_at());
-                Ok(self.wait(hold, attempt))
+                self.wait(hold, attempt)
             }
             Err(error) => {
                 self.upstream(Stage::Login, &error);
@@ -176,7 +176,7 @@ impl<L: LoginGateway, G: Gateway> Logins<L, G> {
             Ok(EmailAnswer::Sent) => {
                 attempt.step = Step::EmailCode { ticket };
                 attempt.resend_at = Some(resend_at());
-                Ok(self.wait(hold, attempt))
+                self.wait(hold, attempt)
             }
             Ok(EmailAnswer::Captcha(captcha)) => {
                 attempt.step = Step::Captcha {
@@ -186,7 +186,7 @@ impl<L: LoginGateway, G: Gateway> Logins<L, G> {
                 if solved {
                     Err(self.keep(hold, attempt, LoginError::CaptchaFailed))
                 } else {
-                    Ok(self.wait(hold, attempt))
+                    self.wait(hold, attempt)
                 }
             }
             Err(error) => {
@@ -257,17 +257,24 @@ impl<L: LoginGateway, G: Gateway> Logins<L, G> {
         }
     }
 
-    /// Puts the attempt back to wait for the owner.
-    fn wait(&self, hold: Hold, attempt: Attempt) -> Progress {
+    /// Puts the attempt back to wait for the owner. If it was cancelled, replaced or ran
+    /// out of time during the request, it is gone and the owner must start again.
+    fn wait(&self, hold: Hold, attempt: Attempt) -> Result<Progress, Failure> {
         let view = AttemptView::of(&attempt, MAX_CODES);
-        self.attempts.put(hold, attempt);
-        Progress::Waiting(Box::new(view))
+        if self.attempts.put(hold, attempt) {
+            Ok(Progress::Waiting(Box::new(view)))
+        } else {
+            Err(LoginError::NoAttempt.into())
+        }
     }
 
-    /// A refusal the owner can answer within the attempt.
+    /// A refusal the owner can answer within the attempt (unless the attempt ended during
+    /// the request, as in `wait`).
     fn keep(&self, hold: Hold, attempt: Attempt, error: LoginError) -> Failure {
         let view = AttemptView::of(&attempt, MAX_CODES);
-        self.attempts.put(hold, attempt);
+        if !self.attempts.put(hold, attempt) {
+            return LoginError::NoAttempt.into();
+        }
         Failure {
             error,
             attempt: Some(Box::new(view)),

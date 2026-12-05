@@ -17,7 +17,7 @@ async fn one_attempt_per_owner_and_held_attempts_refuse_a_second_request() {
     assert_eq!(attempts.begin(owner).err(), Some(Unavailable::Busy));
     assert_eq!(attempts.take(owner).err(), Some(Unavailable::Busy));
     assert_eq!(attempts.inspect(owner, |_| ()), Err(true));
-    attempts.put(hold, attempt(ATTEMPT_TTL));
+    assert!(attempts.put(hold, attempt(ATTEMPT_TTL)));
     assert_eq!(attempts.holding(), 1);
     assert_eq!(
         attempts.inspect(owner, |a| a.email_hint.clone()),
@@ -43,7 +43,7 @@ async fn one_attempt_per_owner_and_held_attempts_refuse_a_second_request() {
     assert_eq!(attempts.inspect(owner, |_| ()), Err(false));
     let hold = attempts.begin(owner).unwrap();
     assert!(attempts.cancel(owner));
-    attempts.put(hold, attempt(ATTEMPT_TTL));
+    assert!(!attempts.put(hold, attempt(ATTEMPT_TTL)));
     assert_eq!(attempts.holding(), 0);
     assert!(!attempts.cancel(owner));
 }
@@ -61,7 +61,7 @@ async fn deadlines_drop_attempts_and_the_registry_is_bounded() {
     let hold = attempts.begin(owner).unwrap();
     let mut late = attempt(ATTEMPT_TTL);
     late.deadline = Instant::now();
-    attempts.put(hold, late);
+    assert!(!attempts.put(hold, late));
     assert_eq!(attempts.inspect(owner, |_| ()), Err(false));
     // At most MAX_ATTEMPTS owners at once.
     for _ in 0..MAX_ATTEMPTS {

@@ -197,8 +197,9 @@ impl Attempts {
     }
 
     /// Puts a held attempt back to wait for the owner, unless it was cancelled (or replaced)
-    /// meanwhile or its deadline passed; then it is dropped. Arms the expiry timer.
-    pub(super) fn put(self: &Arc<Self>, hold: Hold, attempt: Attempt) {
+    /// meanwhile or its deadline passed; then it is dropped and `false` returned. Arms the
+    /// expiry timer.
+    pub(super) fn put(self: &Arc<Self>, hold: Hold, attempt: Attempt) -> bool {
         let deadline = attempt.deadline;
         {
             let mut guard = self.lock();
@@ -211,7 +212,7 @@ impl Attempts {
                 if held {
                     slots.remove(&hold.owner);
                 }
-                return;
+                return false;
             }
             slots.insert(
                 hold.owner,
@@ -230,6 +231,7 @@ impl Attempts {
                 }
             });
         }
+        true
     }
 
     /// Ends a held attempt (it is already out of the map and dropped by the caller).

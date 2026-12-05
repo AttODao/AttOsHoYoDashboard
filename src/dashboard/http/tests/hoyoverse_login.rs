@@ -318,6 +318,20 @@ async fn errors_are_typed_and_carry_no_upstream_number() {
     let data = body(response).await;
     assert_eq!(data["error"], "invalid_input");
     assert!(!data.to_string().contains("987654321"));
+    // Neither is a mistyped code or CAPTCHA value.
+    for (path, input) in [
+        ("/api/v1/me/hoyolab/login/code", json!({"code": 864213579})),
+        (
+            "/api/v1/me/hoyolab/login/captcha",
+            json!({"version": 4, "session_id": "s", "pass_token": 864213579}),
+        ),
+    ] {
+        let response = call(&app, request("POST", path, Some(&session), Some(input))).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        let data = body(response).await;
+        assert_eq!(data["error"], "invalid_input");
+        assert!(!data.to_string().contains("864213579"));
+    }
 }
 
 #[tokio::test]

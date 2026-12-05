@@ -23,7 +23,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use zeroize::{Zeroize, Zeroizing};
@@ -74,17 +74,31 @@ struct StartInput {
     password: String,
 }
 
-/// The body is parsed here rather than by axum's `Json`, whose rejection text can quote a
-/// mistyped value (a password sent as a number would be echoed).
+/// Parses a body that carries a secret (password, code, CAPTCHA result, stoken) without
+/// axum's `Json`, whose rejection text can quote a mistyped value, then overwrites the
+/// received bytes so the plaintext does not stay in memory for the rest of the request.
+/// Hyper's own read buffers are out of reach.
+fn parse_secret<T: DeserializeOwned>(body: Bytes) -> Option<T> {
+    match body.try_into_mut() {
+        Ok(mut raw) => {
+            let parsed = serde_json::from_slice(&raw).ok();
+            raw[..].zeroize();
+            parsed
+        }
+        // Still shared with another handle: it cannot be overwritten from here.
+        Err(shared) => serde_json::from_slice(&shared).ok(),
+    }
+}
+
 async fn start(
     State(app): State<App>,
     Extension(actor): Extension<Arc<Identity>>,
     body: Bytes,
 ) -> Response {
-    let Ok(StartInput {
+    let Some(StartInput {
         account,
         mut password,
-    }) = serde_json::from_slice(&body)
+    }) = parse_secret(body)
     else {
         return failure_response(
             LoginError::Invalid("expected a JSON object with account and password").into(),
@@ -151,9 +165,9 @@ impl CaptchaInput {
 async fn solve_captcha(
     State(app): State<App>,
     Extension(actor): Extension<Arc<Identity>>,
-    Json(input): Json<CaptchaInput>,
+    body: Bytes,
 ) -> Response {
-    let Some(result) = input.result() else {
+    let Some(result) = parse_secret::<CaptchaInput>(body).and_then(CaptchaInput::result) else {
         return failure_response(LoginError::Invalid("incomplete CAPTCHA result").into());
     };
     match logins(&app) {
@@ -197,8 +211,11 @@ struct CodeInput {
 async fn submit_code(
     State(app): State<App>,
     Extension(actor): Extension<Arc<Identity>>,
-    Json(input): Json<CodeInput>,
+    body: Bytes,
 ) -> Response {
+    let Some(input) = parse_secret::<CodeInput>(body) else {
+        return failure_response(LoginError::Invalid("expected a JSON object with code").into());
+    };
     match logins(&app) {
         Ok(logins) => respond(&app, &actor, logins.submit_code(&actor, input.code).await),
         Err(error) => error.into_response(),
@@ -221,15 +238,13 @@ struct StokenInput {
 }
 
 /// Stores a pasted stoken (v2) and MID on the verified link without contacting HoYoverse.
-/// Parsed here rather than by axum's `Json`, whose rejection text can quote a mistyped
-/// value.
 async fn attach_stoken(
     State(app): State<App>,
     Extension(actor): Extension<Arc<Identity>>,
     body: Bytes,
 ) -> Result<StatusCode> {
-    let StokenInput { stoken, mid } = serde_json::from_slice(&body)
-        .map_err(|_| Error::Invalid("expected a JSON object with stoken and mid"))?;
+    let StokenInput { stoken, mid } =
+        parse_secret(body).ok_or(Error::Invalid("expected a JSON object with stoken and mid"))?;
     let stoken = Zeroizing::new(stoken);
     store(&app)?.attach_stoken(&actor, &stoken, &mid).await?;
     Ok(StatusCode::NO_CONTENT)
