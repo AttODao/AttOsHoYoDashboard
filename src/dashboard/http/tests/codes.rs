@@ -780,24 +780,35 @@ async fn listed_codes_are_queued_for_uids_outside_auto_only_over_the_session_and
             .iter()
             .any(|row| row["game_account_id"] == json!(notify) && row["mode"] == "notify")
     );
-    let history = body(
-        call(
-            &app,
-            request("GET", "/api/v1/code-history", Some(&session), None),
+    // The accepted request started a run in the background: a row read while the stand-in
+    // answers is briefly `sending`, so wait until that run has let go of every row.
+    let mut waiting = Vec::new();
+    for _ in 0..200 {
+        let history = body(
+            call(
+                &app,
+                request("GET", "/api/v1/code-history", Some(&session), None),
+            )
+            .await,
         )
-        .await,
-    )
-    .await;
-    let waiting: Vec<&Value> = history
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|row| row["game_account_id"] == json!(notify))
-        .collect();
+        .await;
+        waiting = history
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["game_account_id"] == json!(notify))
+            .map(|row| row["state"].as_str().unwrap().to_owned())
+            .collect();
+        if !waiting.iter().any(|state| state == "sending") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert_eq!(waiting.len(), 2);
     assert!(
         waiting
             .iter()
-            .all(|row| row["state"] == "pending" || row["state"] == "redeemed")
+            .all(|state| state == "pending" || state == "redeemed"),
+        "{waiting:?}"
     );
 }
