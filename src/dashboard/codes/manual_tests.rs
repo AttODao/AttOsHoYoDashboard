@@ -218,6 +218,7 @@ async fn the_view_reports_state_without_secrets_and_redeem_now_ends_a_pause() {
             "action_retcode": null,
             "cookie_verified_at": null,
             "action_after_cookie_update": false,
+            "remedy": null,
             "running": false,
             "pending": 0,
             "bulk": [],
@@ -267,11 +268,25 @@ async fn the_view_reports_state_without_secrets_and_redeem_now_ends_a_pause() {
     assert_eq!(paused["action_after_cookie_update"], true);
     assert_eq!(paused["running"], true);
     assert_eq!(paused["pending"], 0);
+    // A Cookie pause without a refused stoken: a fresh Cookie (or a HoYoverse login).
+    assert_eq!(paused["remedy"], "cookie");
+    hoyolab_account::Entity::update_many()
+        .col_expr(
+            hoyolab_account::Column::RenewalRejectedAt,
+            Expr::value(Some(Utc::now())),
+        )
+        .filter(hoyolab_account::Column::Id.eq(owner_link))
+        .exec(db)
+        .await
+        .unwrap();
+    let refused = serde_json::to_value(view(db, &actor, true, false).await.unwrap()).unwrap();
+    assert_eq!(refused["remedy"], "hoyoverse_login");
     let text = paused.to_string();
     assert!(!text.contains("syntheticcookietoken"), "{text}");
     redeem_now(db, &actor).await.unwrap();
     let resumed = serde_json::to_value(view(db, &actor, false, false).await.unwrap()).unwrap();
     assert_eq!(resumed["action_required"], serde_json::Value::Null);
+    assert_eq!(resumed["remedy"], serde_json::Value::Null);
     assert_eq!(resumed["pending"], 1);
     assert_eq!(
         resumed["available"], false,

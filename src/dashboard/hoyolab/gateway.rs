@@ -4,7 +4,8 @@ use attoshoyodashboard::{
     challenge::Challenge,
     game::{GameKind, Genshin, Starrail},
     hoyolab::{
-        HoyolabClient, RecordAccount, RedemptionAnswer, RedemptionClient, RedemptionRequest, Result,
+        HoyolabClient, RecordAccount, RedemptionAnswer, RedemptionClient, RedemptionRequest,
+        RenewedTokens, Result, TokenRenewalClient,
     },
     models::account::Account,
 };
@@ -66,6 +67,12 @@ pub(in crate::dashboard) trait Gateway: Send + Sync + 'static {
         cookie: &Credentials,
         game: GameKind,
     ) -> impl Future<Output = Result<Vec<DailyAward>>> + Send;
+    /// Mints a fresh `ltoken_v2` and `cookie_token_v2` from the credentials' `stoken`: one
+    /// request to HoYoverse's passport service. Stand-ins that do not script it fail.
+    fn renew(&self, cookie: &Credentials) -> impl Future<Output = Result<RenewedTokens>> + Send {
+        let _ = cookie;
+        async { Err::<RenewedTokens, _>("token renewal is not scripted".into()) }
+    }
 }
 
 pub(in crate::dashboard) struct LiveGateway;
@@ -161,6 +168,10 @@ impl Gateway for LiveGateway {
                 icon: award.icon,
             })
             .collect())
+    }
+    async fn renew(&self, cookie: &Credentials) -> Result<RenewedTokens> {
+        let credentials = cookie.renewal_credentials().ok_or("Cookie has no stoken")?;
+        TokenRenewalClient::new(credentials)?.renew().await
     }
 }
 

@@ -7,4 +7,7 @@ mod state;
 mod execution_tests;
 
 #[cfg(test)]
+mod renewal_tests;
+
+#[cfg(test)]
 mod tests;

@@ -144,6 +144,54 @@ impl Drop for Modal {
     }
 }
 
+/// The Geetest widget of the HoYoverse login (`assets/hoyoverse-captcha.js`, the same file
+/// the browser build loads): started with the server's challenge (JSON-encoded by
+/// `app::captcha`), its events come back through `dioxus.send`. Dropping it removes the
+/// widget.
+pub(crate) struct Captcha {
+    task: Task,
+    token: u64,
+}
+
+const CAPTCHA_SCRIPT: &str = include_str!("../../assets/hoyoverse-captcha.js");
+
+impl Captcha {
+    pub(crate) fn start(
+        token: u64,
+        spec: &str,
+        mut on_event: impl FnMut(serde_json::Value) + 'static,
+    ) -> Self {
+        let script = format!(
+            "{CAPTCHA_SCRIPT}\nwindow.__ahdCaptchaSinks = window.__ahdCaptchaSinks || {{}};\nwindow.__ahdCaptchaSinks[{token}] = (detail) => dioxus.send(detail);\nwindow.ahdCaptcha.start({spec});"
+        );
+        let mut eval = document::eval(&script);
+        let task = spawn(async move {
+            while let Ok(event) = eval.recv::<serde_json::Value>().await {
+                on_event(event);
+            }
+        });
+        Self { task, token }
+    }
+
+    pub(crate) fn open() {
+        let _ = document::eval("window.ahdCaptcha && window.ahdCaptcha.open();");
+    }
+
+    pub(crate) fn close() {
+        let _ = document::eval("window.ahdCaptcha && window.ahdCaptcha.close();");
+    }
+}
+
+impl Drop for Captcha {
+    fn drop(&mut self) {
+        self.task.cancel();
+        let token = self.token;
+        let _ = document::eval(&format!(
+            "if (window.__ahdCaptchaSinks) {{ delete window.__ahdCaptchaSinks[{token}]; }} window.ahdCaptcha && window.ahdCaptcha.stop({token});"
+        ));
+    }
+}
+
 /// Pull-to-refresh on the page's top edge: a single-finger drag down while the page
 /// is scrolled to the top moves `#pull-refresh` (CSS variables `--pull`/`--pull-turn`,
 /// `data-pulling`/`data-armed`), and releasing past the threshold calls `on_pull`.

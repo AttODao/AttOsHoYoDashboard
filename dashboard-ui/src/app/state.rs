@@ -128,6 +128,9 @@ pub(super) struct AppState {
     pub(super) logout_unconfirmed: bool,
     pub(super) hoyolab: Option<CookieStatus>,
     pub(super) hoyolab_error: Option<String>,
+    /// A HoYoverse login asked for on another page (Codes tab, dashboard): the HoYoLAB
+    /// link tab starts it when it opens.
+    pub(super) hoyoverse_login_requested: bool,
     /// `None` until the first reply: lists distinguish "loading" from "empty".
     pub(super) accounts: Option<Vec<GameAccount>>,
     pub(super) accounts_error: Option<String>,
@@ -190,6 +193,7 @@ impl AppState {
             logout_unconfirmed: false,
             hoyolab: None,
             hoyolab_error: None,
+            hoyoverse_login_requested: false,
             accounts: None,
             accounts_error: None,
             selected_accounts: BTreeMap::new(),
@@ -313,6 +317,7 @@ impl AppState {
     pub(super) fn clear_owner_data(&mut self) {
         self.hoyolab = None;
         self.hoyolab_error = None;
+        self.hoyoverse_login_requested = false;
         self.accounts = None;
         self.accounts_error = None;
         self.selected_accounts.clear();
@@ -383,6 +388,15 @@ pub(super) fn set_page(state: Signal<AppState>, page: Page) {
         super::navigation::push_page(page);
     }
     restore_page(state, page);
+}
+
+/// Opens the HoYoLAB link tab with the HoYoverse login started (the remedy of a refused
+/// stoken, offered on the Codes tab and the dashboard).
+pub(super) fn request_hoyoverse_login(mut state: Signal<AppState>) {
+    set_page(state, Page::Link);
+    if state.peek().page == Page::Link {
+        state.write().hoyoverse_login_requested = true;
+    }
 }
 
 pub(super) fn restore_page(mut state: Signal<AppState>, page: Page) {

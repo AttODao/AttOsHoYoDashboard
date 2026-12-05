@@ -58,7 +58,7 @@ AHDの交換コード機能がHoYoverseへ送る引き換え要求の形と、�
 - Hoyo Buddy はその作り直しにも失敗した応答を「Cookie Token Expired」と表示し、交換コードはメールアドレスとパスワードでログインした（`stoken` のある）利用者だけが使える、と案内する。DevToolsでコピーするログイン方法では `cookie_token_v2` を受け取らない。
 - hoyolab-auto はCookieに `stoken` があれば起動時と2時間ごとに `cookie_token_v2` を作り直し、`-1071` を一時的な失敗として扱う（コードを待ちに残す）。
 - HoYoAPI は `cookie_token_v2` は寿命が短く、各ゲームの交換ページ（例 `genshin.hoyoverse.com/en/gift`）で取れる、と書く。
-- AHDは `stoken` を受け取らず、Cookieを自分で作り直さない（spec §9）。だから案内は「Cookie無効と出たら、HoYoLABでログアウトしてログインし直し、すぐにコピーして登録し直す」で、これで直ることを本番で確かめた（2026-11-24）。hoyolab.com でコピーしたCookieで引き換えられるので、交換ページのCookieや `stoken` は要らない。hoyolab.com でコピーした値と交換ページの値が同じかは確かめていない。
+- AHDは 2026-12（第1波）から、連携に `stoken` があれば、genshin.py と同じく `-1071`・`-100`・`10001` の応答を受けたときに `ltoken_v2` と `cookie_token_v2` を作り直し、同じコードを1度だけ送り直す（[`stoken.md`](stoken.md)、spec §4・§7.2）。これが寿命の短さへの対処になる。作り直しも拒まれた、または `stoken` のない連携では従来どおり要対応になり、案内は「Cookie無効と出たら、HoYoLABでログアウトしてログインし直し、すぐにコピーして登録し直す」（これで直ることを本番で確かめた、2026-11-24）。HoYoverseが `stoken` 自体を拒んだときは、通知が HoYoverse へのログインのやり直しを案内する。hoyolab.com でコピーしたCookieで引き換えられるので、交換ページのCookieは要らない。hoyolab.com でコピーした値と交換ページの値が同じかは確かめていない。
 
 ## 応答の解釈（`0`・`-2017`・`-2018`・`-1071` は本番で確認）
 
@@ -110,4 +110,5 @@ genshin.py の `_request` と同じく、まず `check_for_geetest`（retcodeが
 - スターレイルの引き換えの成功（POST）。受け付け（`-2018`）までは確かめた。原神の成功（GET）は確かめた。
 - `cookie_token_v2` が何時間・何日で使えなくなるか。交換ページのCookieと hoyolab.com のCookieが同じか。
 - 成功時の `data` の形（報酬の文は取得元の一覧の値を使い、応答からは読まない）。
+- `getBySToken` で発行した `cookie_token_v2` での引き換えと、引き換えの経路からの再発行（2026-12-05 の本番の確認は読み取りの経路だけ：[`stoken.md` の「本番での観測」](stoken.md#本番での観測)）。
 - 本番での観測のうち、使用済み・成功以外の応答（期限切れ・無効・ランク不足・CAPTCHA・UIDが見つからない）。分類は公開ソースのまま。

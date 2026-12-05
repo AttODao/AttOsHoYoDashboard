@@ -17,13 +17,15 @@ pub(super) fn render(notice: &Notice, language: &str) -> (String, String) {
         ),
         ("reward_claimed", false) => ("ログインボーナスを受け取りました", "{game}"),
         ("reward_claimed", true) => ("Login bonus claimed", "{game}"),
+        // `{remedy}` is `cookie_remedy_cookie`, or `cookie_remedy_login` once HoYoverse
+        // refused the stored stoken.
         ("cookie_invalid", false) => (
             "HoYoLABのCookieが使えなくなりました",
-            "HoYoLAB連携から新しいCookieを登録してください。自動受け取りと状態取得は止まっています。",
+            "{remedy}自動受け取りと状態取得は止まっています。",
         ),
         ("cookie_invalid", true) => (
             "HoYoLAB Cookie no longer works",
-            "Register a new Cookie under HoYoLAB link. Automatic claiming and status updates have stopped.",
+            "{remedy} Automatic claiming and status updates have stopped.",
         ),
         ("signed_in", false) => (
             "ログインがありました",
@@ -164,6 +166,20 @@ pub(super) fn word(key: &str, language: &str) -> &'static str {
         }
         ("code_action_cookie_invalid", true) => {
             "The HoYoLAB Cookie (cookie_token_v2) no longer works. Register the Cookie again under HoYoLAB link to resume."
+        }
+        ("cookie_remedy_cookie", false) => "HoYoLAB連携から新しいCookieを登録してください。",
+        ("cookie_remedy_cookie", true) => "Register a new Cookie under HoYoLAB link.",
+        ("cookie_remedy_login", false) => {
+            "保存していたHoYoverseのログイン（stoken）でも更新できませんでした。HoYoverseへのログインをやり直すか、HoYoLAB連携から新しいCookieを登録してください。"
+        }
+        ("cookie_remedy_login", true) => {
+            "The saved HoYoverse login (stoken) could not renew it either. Log in to HoYoverse again, or register a new Cookie under HoYoLAB link."
+        }
+        ("code_action_login_required", false) => {
+            "HoYoLABのCookie（cookie_token_v2）が使えず、保存していたHoYoverseのログイン（stoken）でも更新できませんでした。HoYoverseへのログインをやり直すか、HoYoLAB連携からCookieを登録し直すと再開します。"
+        }
+        ("code_action_login_required", true) => {
+            "The HoYoLAB Cookie (cookie_token_v2) no longer works and the saved HoYoverse login (stoken) could not renew it. Log in to HoYoverse again, or register the Cookie again under HoYoLAB link, to resume."
         }
         ("code_action_captcha_required", false) => {
             "HoYoLABが認証（CAPTCHA）を求めました。公式ページで引き換えるか、時間をおいてから「今すぐ引き換え」で再開してください。"

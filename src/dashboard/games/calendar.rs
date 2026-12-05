@@ -11,7 +11,10 @@ use crate::dashboard::{
     config::Tuning,
     db::entities::{game_account, game_calendar_cache},
     error::{Error, Result},
-    hoyolab::gateway::{self, Gateway},
+    hoyolab::{
+        gateway::{self, Gateway},
+        renewal::{RenewalTarget, Trigger},
+    },
 };
 use attoshoyodashboard::hoyolab::RecordAccount;
 use chrono::{DateTime, Duration, Utc};
@@ -63,7 +66,7 @@ impl<G: Gateway> Games<G> {
         let who = Requester::Session(actor);
         let _operation = self.store.operations.acquire(actor.user.id).await;
         let now = Utc::now();
-        let (link, cookie) = self.store.ready_link(actor).await?;
+        let (link, mut cookie) = self.store.ready_link(actor).await?;
         let account = find_owned_game(&self.store.db, link.id, id)
             .await?
             .ok_or(Error::NotFound)?;
@@ -95,7 +98,16 @@ impl<G: Gateway> Games<G> {
             uid: account.game_uid.clone(),
             server: account.region.clone(),
         };
-        let fetched = self.store.gateway.calendar(&cookie, game, &record).await;
+        let record = &record;
+        let fetched = self
+            .store
+            .renewing(
+                RenewalTarget::of(&link),
+                &mut cookie,
+                Trigger::Read,
+                |cookie| async move { self.store.gateway.calendar(&cookie, game, record).await },
+            )
+            .await;
         match fetched {
             Ok(raw) => {
                 let fetched_at = Utc::now();

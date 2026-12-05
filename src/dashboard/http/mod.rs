@@ -5,6 +5,7 @@ mod auth;
 mod codes;
 mod games;
 mod hoyolab;
+mod hoyoverse_login;
 mod metrics;
 mod middleware;
 mod notifications;
@@ -35,7 +36,13 @@ use super::{
     },
     config::Config,
     error::{Error, Result},
-    hoyolab::store::CookieStore,
+    hoyolab::{
+        login::{
+            gateway::LiveLoginGateway,
+            service::{HoyoverseLogins, Logins},
+        },
+        store::CookieStore,
+    },
 };
 use axum::{
     Json, Router,
@@ -59,6 +66,8 @@ struct HttpState {
     codes: Arc<CodeWorker>,
     /// Code redemption; absent without Cookie storage.
     redemption: Option<Arc<dyn RedemptionRuns>>,
+    /// AHD's own HoYoverse login; absent without Cookie storage.
+    hoyoverse: Option<Arc<dyn HoyoverseLogins>>,
     /// Per-user budgets for entering codes and "redeem now".
     code_throttle: Throttle,
     heartbeat: runtime::Heartbeat,
@@ -96,11 +105,15 @@ pub(super) async fn serve(accounts: Accounts, config: Config) -> Result<()> {
     let redemption = cookies.as_ref().map(|cookies| {
         Arc::new(Redeemer::new(cookies.clone(), notifications.clone())) as Arc<dyn RedemptionRuns>
     });
+    let hoyoverse = cookies.as_ref().map(|cookies| {
+        Arc::new(Logins::new(cookies.clone(), LiveLoginGateway)) as Arc<dyn HoyoverseLogins>
+    });
     let app = Arc::new(HttpState {
         accounts,
         passkeys,
         app_logins: AppLogins::new(),
         cookies,
+        hoyoverse,
         notifications,
         notifier_rewards_games,
         operations,
@@ -152,6 +165,7 @@ fn router(app: App) -> Router {
         .merge(api_tokens::protected_routes())
         .merge(users::protected_routes())
         .merge(hoyolab::protected_routes())
+        .merge(hoyoverse_login::protected_routes())
         .merge(games::protected_routes())
         .merge(rewards::protected_routes())
         .merge(codes::protected_routes())

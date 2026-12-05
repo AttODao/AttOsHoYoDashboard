@@ -1,6 +1,7 @@
 //! Cookie parsing and normalization, without ownership verification.
-use super::{Credentials, MAX_COOKIE_LEN};
+use super::{Credentials, MAX_COOKIE_LEN, Renewal};
 use crate::dashboard::error::{Error, Result};
+use attoshoyodashboard::hoyolab::{LoginTokens, RenewedTokens};
 use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
@@ -27,7 +28,8 @@ impl Credentials {
                 .ok_or(Error::Invalid("Cookie header is missing ltmid_v2"))?,
         )?;
         let redemption = redemption_part(&pairs, &claimed_uid, Some(mid))?;
-        v2_credentials(token, claimed_uid, Some(mid), redemption)
+        let renewal = renewal_part(&pairs, &claimed_uid, Some(mid))?;
+        v2_credentials(token, claimed_uid, Some(mid), redemption, renewal)
     }
 
     /// Normalizes any supported family; stored Cookies saved before MID was required still open.
@@ -54,6 +56,76 @@ impl Credentials {
             "Cookie header is missing HoYoLAB credentials",
         ))
     }
+
+    /// The same credentials with a pasted `stoken` (v2) and its MID, replacing any stored
+    /// one. The MID must be the stored ltoken pair's `ltmid_v2` (a stored Cookie without
+    /// one cannot take an `stoken`): the claim names the linked account, and every renewal
+    /// still checks the minted tokens against the verified UID upstream.
+    pub(in crate::dashboard) fn with_stoken(&self, stoken: &str, mid: &str) -> Result<Self> {
+        let stoken = parse_cookie_token(stoken.trim())?;
+        if !stoken.starts_with("v2_") {
+            return Err(Error::Invalid("stoken must be a v2 stoken"));
+        }
+        let mid = parse_cookie_token(mid.trim())?;
+        if optional_mid(&Pairs::parse(&self.header)) != Some(mid) {
+            return Err(Error::Mismatch(
+                "the mid differs from ltmid_v2 of the linked Cookie",
+            ));
+        }
+        let credentials = Self {
+            renewal: Some(Renewal {
+                stoken: stoken.to_owned(),
+                mid: mid.to_owned(),
+            }),
+            ..self.clone()
+        };
+        if credentials.sealed_text().len() > MAX_COOKIE_LEN {
+            return Err(Error::Invalid("stoken is too long"));
+        }
+        Ok(credentials)
+    }
+
+    /// The credentials after a renewal: the minted `ltoken_v2` and `cookie_token_v2` of the
+    /// same account, with the `stoken` kept. Upstream values are checked like a Cookie's.
+    pub(in crate::dashboard) fn renewed(&self, tokens: &RenewedTokens) -> Result<Self> {
+        let renewal = self.renewal.clone().ok_or(Error::Internal)?;
+        minted(self.claimed_uid.clone(), renewal, tokens)
+    }
+
+    /// The credentials a HoYoverse login yields: its `stoken` and MID, and the tokens
+    /// minted from them, all claiming the login's account ID. The claim is not proof: the
+    /// caller verifies the minted ltoken upstream like a pasted Cookie.
+    pub(in crate::dashboard) fn from_login(
+        login: &LoginTokens,
+        tokens: &RenewedTokens,
+    ) -> Result<Self> {
+        let stoken = parse_cookie_token(&login.stoken)?;
+        if !stoken.starts_with("v2_") {
+            return Err(Error::Invalid("HoYoverse login did not return a v2 stoken"));
+        }
+        let renewal = Renewal {
+            stoken: stoken.to_owned(),
+            mid: parse_cookie_token(&login.mid)?.to_owned(),
+        };
+        minted(parse_uid(&login.aid)?, renewal, tokens)
+    }
+}
+
+/// The ltoken pair and redemption credentials from minted tokens, with the `stoken`.
+fn minted(claimed_uid: String, renewal: Renewal, tokens: &RenewedTokens) -> Result<Credentials> {
+    let ltoken = parse_cookie_token(&tokens.ltoken_v2)?;
+    let cookie_token = parse_cookie_token(&tokens.cookie_token_v2)?;
+    let mid = renewal.mid.clone();
+    let redemption = format!(
+        "cookie_token_v2={cookie_token}; account_id_v2={claimed_uid}; account_mid_v2={mid}"
+    );
+    v2_credentials(
+        ltoken,
+        claimed_uid,
+        Some(&mid),
+        Some(redemption),
+        Some(renewal),
+    )
 }
 
 fn checked_header(raw: &str) -> Result<&str> {
@@ -132,6 +204,7 @@ fn build_legacy(pairs: &Pairs) -> Result<Credentials> {
         header,
         claimed_uid,
         redemption: None,
+        renewal: None,
     })
 }
 
@@ -149,7 +222,8 @@ fn build_v2(pairs: &Pairs) -> Result<Credentials> {
     };
     let mid = optional_mid(pairs);
     let redemption = redemption_part(pairs, &claimed_uid, mid)?;
-    v2_credentials(token, claimed_uid, mid, redemption)
+    let renewal = renewal_part(pairs, &claimed_uid, mid)?;
+    v2_credentials(token, claimed_uid, mid, redemption, renewal)
 }
 
 fn v2_credentials(
@@ -157,6 +231,7 @@ fn v2_credentials(
     claimed_uid: String,
     mid: Option<&str>,
     redemption: Option<String>,
+    renewal: Option<Renewal>,
 ) -> Result<Credentials> {
     let mut header = format!("ltoken_v2={token}; ltuid_v2={claimed_uid}");
     if let Some(mid) = mid {
@@ -167,6 +242,7 @@ fn v2_credentials(
         header,
         claimed_uid,
         redemption,
+        renewal,
     };
     // The sealed form must open again, so it stays within the submitted size limit.
     if credentials.sealed_text().len() > MAX_COOKIE_LEN {
@@ -205,6 +281,56 @@ fn redemption_part(pairs: &Pairs, claimed_uid: &str, mid: Option<&str>) -> Resul
         header.push_str(mid);
     }
     Ok(Some(header))
+}
+
+/// The `stoken` (v2) that renews the tokens, with its MID, when present. `stoken` is the
+/// name genshin.py and hoyolab-auto use; `stoken_v2` occurs in neither and is ignored like
+/// any unrelated cookie. It must name the same HoYoLAB account as the ltoken pair: `stuid`,
+/// `account_id_v2` and `ltuid_v2`, where present, must all be the claimed UID, otherwise
+/// the Cookie is refused (as for `cookie_token_v2`). Its MID is `mid` (the renewal
+/// endpoint's name), else the ltoken pair's MID, else `account_mid_v2`; `mid` must agree
+/// with the ltoken pair's. Only a v2 `stoken` (`v2_…`) mints v2 tokens. The claim is not
+/// proof: every renewal checks the minted tokens against the verified UID upstream.
+fn renewal_part(
+    pairs: &Pairs,
+    claimed_uid: &str,
+    header_mid: Option<&str>,
+) -> Result<Option<Renewal>> {
+    let Some(stoken) = pairs.get("stoken")? else {
+        return Ok(None);
+    };
+    let stoken = parse_cookie_token(stoken)?;
+    if !stoken.starts_with("v2_") {
+        return Err(Error::Invalid("Cookie header stoken must be a v2 stoken"));
+    }
+    for alias in ["stuid", "account_id_v2", "ltuid_v2"] {
+        if let Some(value) = pairs.get(alias)?
+            && parse_uid(value)? != claimed_uid
+        {
+            return Err(Error::Invalid(
+                "Cookie header contains conflicting UID aliases",
+            ));
+        }
+    }
+    let explicit = pairs.get("mid")?.map(parse_cookie_token).transpose()?;
+    let mid = match (explicit, header_mid) {
+        (Some(mid), Some(header)) if mid != header => {
+            return Err(Error::Invalid("Cookie header contains conflicting MIDs"));
+        }
+        (Some(mid), _) => Some(mid),
+        (None, header) => header.or_else(|| {
+            pairs
+                .get("account_mid_v2")
+                .ok()
+                .flatten()
+                .and_then(|value| parse_cookie_token(value).ok())
+        }),
+    };
+    let mid = mid.ok_or(Error::Invalid("Cookie header has stoken without mid"))?;
+    Ok(Some(Renewal {
+        stoken: stoken.to_owned(),
+        mid: mid.to_owned(),
+    }))
 }
 
 fn resolve_uid_aliases(pairs: &Pairs, aliases: &[&str]) -> Result<String> {

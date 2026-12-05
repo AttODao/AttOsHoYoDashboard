@@ -24,7 +24,7 @@ use std::{
     time::Duration,
 };
 
-const HOSTS: [&str; 7] = [
+const HOSTS: [&str; 8] = [
     "api-os-takumi.mihoyo.com",
     "api-account-os.hoyolab.com",
     "sg-public-api.hoyolab.com",
@@ -32,6 +32,7 @@ const HOSTS: [&str; 7] = [
     "bbs-api-os.hoyolab.com",
     "public-operation-hk4e.hoyoverse.com",
     "public-operation-hkrpg.hoyoverse.com",
+    "sg-public-api.hoyoverse.com",
 ];
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 8 * 1024;
@@ -62,7 +63,13 @@ pub struct ExpectedRequest {
     body: Vec<u8>,
     /// The exact request body; empty unless `request_body` sets one.
     request_body: Vec<u8>,
+    /// Checks the request instead of the exact body (bodies with random parts).
+    check: Option<RequestCheck>,
+    response_headers: Vec<(String, String)>,
 }
+
+/// A request check: the lower-cased headers and the body; an error names the mismatch.
+pub type RequestCheck = fn(&HashMap<String, String>, &[u8]) -> Result<(), String>;
 
 struct Request {
     method: String,
@@ -100,7 +107,22 @@ impl ExpectedRequest {
             status,
             body,
             request_body: Vec::new(),
+            check: None,
+            response_headers: Vec::new(),
         }
+    }
+
+    /// Checks headers and body with `check` instead of comparing the exact body.
+    pub fn check(mut self, check: RequestCheck) -> Self {
+        self.check = Some(check);
+        self
+    }
+
+    /// Adds a response header.
+    pub fn response_header(mut self, name: &str, value: &str) -> Self {
+        self.response_headers
+            .push((name.to_owned(), value.to_owned()));
+        self
     }
 
     pub fn request_body(mut self, body: &str) -> Self {
@@ -339,7 +361,7 @@ fn handle_connection(stream: TcpStream, acceptor: &SslAcceptor, state: &Mutex<St
         Ok(request) => request,
         Err(error) => {
             state.lock().unwrap().errors.push(error);
-            let _ = write_response(&mut stream, 500, b"{}".as_slice());
+            let _ = write_response(&mut stream, 500, b"{}".as_slice(), &[]);
             return;
         }
     };
@@ -349,7 +371,7 @@ fn handle_connection(stream: TcpStream, acceptor: &SslAcceptor, state: &Mutex<St
             "unexpected request: {} {}",
             request.method, request.target
         ));
-        let _ = write_response(&mut stream, 500, b"{}".as_slice());
+        let _ = write_response(&mut stream, 500, b"{}".as_slice(), &[]);
         return;
     };
 
@@ -362,7 +384,12 @@ fn handle_connection(stream: TcpStream, acceptor: &SslAcceptor, state: &Mutex<St
     if !errors.is_empty() {
         state.lock().unwrap().errors.append(&mut errors);
     }
-    let _ = write_response(&mut stream, status, &expected.body);
+    let _ = write_response(
+        &mut stream,
+        status,
+        &expected.body,
+        &expected.response_headers,
+    );
 }
 
 fn read_request(
@@ -461,12 +488,14 @@ fn compare(expected: &ExpectedRequest, request: &Request) -> Vec<String> {
             expected.host, other
         )),
     }
-    if request.body != expected.request_body {
-        errors.push(format!(
+    match expected.check {
+        Some(check) => errors.extend(check(&request.headers, &request.body).err()),
+        None if request.body != expected.request_body => errors.push(format!(
             "body mismatch: expected {:?}, got {:?}",
             String::from_utf8_lossy(&expected.request_body),
             String::from_utf8_lossy(&request.body)
-        ));
+        )),
+        None => {}
     }
     for (name, value) in &expected.required_headers {
         match request.headers.get(name) {
@@ -493,6 +522,7 @@ fn write_response(
     stream: &mut openssl::ssl::SslStream<TcpStream>,
     status: u16,
     body: &[u8],
+    headers: &[(String, String)],
 ) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
@@ -510,6 +540,9 @@ fn write_response(
             stream,
             "location: /event/game_record/genshin/api/index?role_id=7&server=test_server\r\n"
         )?;
+    }
+    for (name, value) in headers {
+        write!(stream, "{name}: {value}\r\n")?;
     }
     write!(stream, "\r\n")?;
     stream.write_all(body)?;

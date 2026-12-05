@@ -33,7 +33,6 @@ impl Preferences {
         self.language.format(key, arguments)
     }
 
-    #[cfg(any(target_arch = "wasm32", feature = "mobile", test))]
     pub(super) fn language_code(self) -> &'static str {
         match self.language {
             Language::Japanese => "ja",

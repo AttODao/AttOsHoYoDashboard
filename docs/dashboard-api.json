@@ -32,7 +32,7 @@
     },
     {
       "name": "hoyolab",
-      "description": "HoYoLAB cookie status, submission, verification, and sync."
+      "description": "HoYoLAB cookie status, submission, verification, sync, and AHD's own HoYoverse login (stoken)."
     },
     {
       "name": "games",
@@ -5572,6 +5572,1122 @@
           }
         }
       }
+    },
+    "/api/v1/me/hoyolab/login": {
+      "get": {
+        "tags": [
+          "hoyolab"
+        ],
+        "operationId": "getHoyoverseLogin",
+        "summary": "The session user's HoYoverse login attempt.",
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoyoverseLoginAttempt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableContent"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "attosSessionCookie": []
+          }
+        ],
+        "description": "Session only (never an API token). `state` is `none` when nothing is in progress."
+      },
+      "post": {
+        "tags": [
+          "hoyolab"
+        ],
+        "operationId": "startHoyoverseLogin",
+        "summary": "Start a HoYoverse login with the account and password.",
+        "responses": {
+          "200": {
+            "description": "The next step, or the finished link.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoyoverseLoginStep"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "502": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "attosSessionCookie": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HoyoverseLoginStartInput"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            },
+            "description": "Required on state-changing requests and must exactly match PUBLIC_ORIGIN."
+          }
+        ],
+        "description": "Session only. Replaces a waiting attempt. 5 starts per 10 minutes per user and per account. The password is RSA-encrypted to HoYoverse's key at once and only that form is kept, in memory, while HoYoverse asks for a CAPTCHA or an email code. 200 with the attempt (`captcha_required` / `email_code_required`) or with `HoyoverseLinked`."
+      },
+      "delete": {
+        "tags": [
+          "hoyolab"
+        ],
+        "operationId": "cancelHoyoverseLogin",
+        "summary": "Cancel the HoYoverse login attempt.",
+        "responses": {
+          "204": {
+            "description": "No content."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableContent"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "attosSessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            },
+            "description": "Required on state-changing requests and must exactly match PUBLIC_ORIGIN."
+          }
+        ],
+        "description": "Session only. Drops the attempt and the encrypted login at once; 204 also when none exists."
+      }
+    },
+    "/api/v1/me/hoyolab/login/captcha": {
+      "post": {
+        "tags": [
+          "hoyolab"
+        ],
+        "operationId": "solveHoyoverseCaptcha",
+        "summary": "Send the solved CAPTCHA.",
+        "responses": {
+          "200": {
+            "description": "The next step, or the finished link.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoyoverseLoginStep"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "502": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "attosSessionCookie": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HoyoverseCaptchaResultInput"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            },
+            "description": "Required on state-changing requests and must exactly match PUBLIC_ORIGIN."
+          }
+        ],
+        "description": "Session only. Continues the login (or the email code request, `captcha_for`). `captcha_failed` keeps the attempt with `captcha` null: load a new one."
+      }
+    },
+    "/api/v1/me/hoyolab/login/captcha/refresh": {
+      "post": {
+        "tags": [
+          "hoyolab"
+        ],
+        "operationId": "refreshHoyoverseCaptcha",
+        "summary": "Load a new CAPTCHA.",
+        "responses": {
+          "200": {
+            "description": "The next step, or the finished link.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoyoverseLoginStep"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "502": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "attosSessionCookie": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyObject"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            },
+            "description": "Required on state-changing requests and must exactly match PUBLIC_ORIGIN."
+          }
+        ],
+        "description": "Session only. Asks HoYoverse again the way the last CAPTCHA came (the login, or the email code request)."
+      }
+    },
+    "/api/v1/me/hoyolab/login/email": {
+      "post": {
+        "tags": [
+          "hoyolab"
+        ],
+        "operationId": "resendHoyoverseCode",
+        "summary": "Ask HoYoverse to email a new code.",
+        "responses": {
+          "200": {
+            "description": "The next step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoyoverseLoginStep"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "502": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "attosSessionCookie": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyObject"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            },
+            "description": "Required on state-changing requests and must exactly match PUBLIC_ORIGIN."
+          }
+        ],
+        "description": "Session only. HoYoverse emails the first code itself; a new one at most 3 times per attempt, 60 seconds apart (`resend_available_at`). HoYoverse may ask for a CAPTCHA first."
+      }
+    },
+    "/api/v1/me/hoyolab/login/code": {
+      "post": {
+        "tags": [
+          "hoyolab"
+        ],
+        "operationId": "submitHoyoverseCode",
+        "summary": "Check the emailed code and finish the login.",
+        "responses": {
+          "200": {
+            "description": "The next step, or the finished link.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoyoverseLoginStep"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "502": {
+            "description": "A refused step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HoyoverseLoginError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CommonError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "attosSessionCookie": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HoyoverseCodeInput"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            },
+            "description": "Required on state-changing requests and must exactly match PUBLIC_ORIGIN."
+          }
+        ],
+        "description": "Session only. At most 5 codes per attempt. On success the login is sent again with the verified ticket."
+      }
+    },
+    "/api/v1/me/hoyolab/stoken": {
+      "put": {
+        "tags": [
+          "hoyolab"
+        ],
+        "operationId": "attachHoyolabStoken",
+        "summary": "Store a pasted stoken (v2) and mid.",
+        "responses": {
+          "204": {
+            "description": "No content."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableContent"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "attosSessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            },
+            "description": "Required on state-changing requests and must exactly match PUBLIC_ORIGIN."
+          }
+        ],
+        "description": "Session only. Adds an `stoken` obtained elsewhere to the verified link, replacing any stored one and clearing a refused-`stoken` record and `renewed_at`. Never contacts HoYoverse: the first renewal shows whether it works. 400 when the `stoken` is not a v2 `stoken` (values are never quoted), 404 without a verified link, 409 when `mid` differs from the linked Cookie's `ltmid_v2`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StokenInput"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "hoyolab"
+        ],
+        "operationId": "removeHoyolabStoken",
+        "summary": "Turn automatic renewal off.",
+        "responses": {
+          "204": {
+            "description": "No content."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableContent"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "attosSessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            },
+            "description": "Required on state-changing requests and must exactly match PUBLIC_ORIGIN."
+          }
+        ],
+        "description": "Session only. Deletes only the stored `stoken` and `mid` (and a refused-`stoken` record); the Cookie, its verification and everything else stay. 404 when there is none."
+      }
     }
   },
   "components": {
@@ -6277,7 +7393,10 @@
           "hoyolab_uid",
           "verified_at",
           "verification_available",
-          "redemption_credentials"
+          "redemption_credentials",
+          "renewal_credentials",
+          "renewal_rejected",
+          "remedy"
         ],
         "properties": {
           "status": {
@@ -6327,6 +7446,42 @@
           "redemption_credentials": {
             "type": "boolean",
             "description": "The stored Cookie carries the redemption credentials (`cookie_token_v2` with `account_id_v2`). Only this flag is returned, never the values."
+          },
+          "renewal_credentials": {
+            "type": "boolean",
+            "description": "The stored credentials carry an `stoken` (v2) that renews `ltoken_v2` and `cookie_token_v2` once after HoYoLAB rejects them. Only this flag is returned, never the value."
+          },
+          "renewal_rejected": {
+            "type": "boolean",
+            "description": "HoYoverse refused the stored `stoken`, which was dropped; a new HoYoverse login (or a new Cookie) is the remedy. Cleared by a Cookie update."
+          },
+          "renewal_rejected_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When HoYoverse refused the stored `stoken`; null otherwise."
+          },
+          "renewed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the stored `stoken` last renewed `ltoken_v2` and `cookie_token_v2`; null before the first renewal. Cleared by new credentials and by turning renewal off."
+          },
+          "remedy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "hoyoverse_login",
+              "cookie",
+              null
+            ],
+            "description": "What makes HoYoLAB accept the link again: `hoyoverse_login` after HoYoverse refused the stored `stoken` (log in to HoYoverse again, or register a new Cookie), `cookie` when the Cookie stopped working without a refused `stoken` (a new Cookie or a HoYoverse login); null while the link works or its Cookie was removed."
           }
         }
       },
@@ -6341,7 +7496,26 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 8192,
-            "description": "Raw HoYoLAB Cookie header; never returned."
+            "description": "Raw HoYoLAB Cookie header; never returned. May also carry `stoken` (v2) with `mid` of the same account for token renewal."
+          }
+        }
+      },
+      "StokenInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "stoken",
+          "mid"
+        ],
+        "properties": {
+          "stoken": {
+            "type": "string",
+            "writeOnly": true,
+            "description": "The `stoken` (v2, starts with `v2_`). Write-only: never returned, logged or exported."
+          },
+          "mid": {
+            "type": "string",
+            "description": "The `mid` that goes with the `stoken`; must equal `ltmid_v2` of the linked Cookie."
           }
         }
       },
@@ -7626,7 +8800,8 @@
           "title",
           "body",
           "url",
-          "created_at"
+          "created_at",
+          "remedy"
         ],
         "properties": {
           "id": {
@@ -7653,6 +8828,18 @@
           },
           "created_at": {
             "$ref": "#/components/schemas/DateTime"
+          },
+          "remedy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "hoyoverse_login",
+              "cookie",
+              null
+            ],
+            "description": "For `cookie_invalid` and `code_action_required` notices: the link's remedy as it is when the inbox is read (see `HoyolabStatus.remedy`); null for other kinds or once the link works."
           }
         }
       },
@@ -8743,6 +9930,7 @@
           "action_retcode",
           "cookie_verified_at",
           "action_after_cookie_update",
+          "remedy",
           "running",
           "pending",
           "bulk"
@@ -8845,6 +10033,18 @@
                 }
               }
             }
+          },
+          "remedy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "hoyoverse_login",
+              "cookie",
+              null
+            ],
+            "description": "For a pause after a Cookie answer (`action_required` = `cookie_invalid`): `hoyoverse_login` when HoYoverse also refused the stored `stoken`, `cookie` otherwise; null for other pauses and while redemption runs."
           }
         }
       },
@@ -8980,6 +10180,343 @@
             "type": "integer",
             "minimum": 0,
             "description": "Sum over `accounts`."
+          }
+        }
+      },
+      "GeetestChallenge": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "session_id",
+          "gt",
+          "challenge",
+          "new_captcha",
+          "captcha_id",
+          "risk_type",
+          "user_info",
+          "api_server"
+        ],
+        "description": "What the browser hands to Geetest's own widget: v3 `initGeetest({gt, challenge, new_captcha, api_server, product: \"bind\"})`, v4 `initGeetest4({captchaId: captcha_id, riskType: risk_type, userInfo: user_info, apiServers: [api_server], product: \"bind\"})` (genshin.py `server.py`). AHD never solves it.",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "enum": [
+              3,
+              4
+            ]
+          },
+          "session_id": {
+            "type": "string",
+            "description": "HoYoverse's session of this challenge; sent back with the result."
+          },
+          "gt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "v3 only."
+          },
+          "challenge": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "v3 only."
+          },
+          "new_captcha": {
+            "type": "boolean"
+          },
+          "captcha_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "v4 only."
+          },
+          "risk_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "v4 only."
+          },
+          "user_info": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "v4 only: `{\"session_id\":…}` as a JSON string."
+          },
+          "api_server": {
+            "type": "string",
+            "enum": [
+              "api-na.geetest.com",
+              "gcaptcha4.captchami.com"
+            ],
+            "description": "Geetest API host: v3 `api-na.geetest.com`, v4 `gcaptcha4.captchami.com`."
+          }
+        }
+      },
+      "HoyoverseLoginAttempt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "state",
+          "expires_at",
+          "email_hint",
+          "captcha",
+          "captcha_for",
+          "resend_available_at",
+          "code_attempts_left"
+        ],
+        "description": "The session user's HoYoverse login attempt (in memory only; at most one per user, dropped after 10 minutes). Carries no password, ticket, token or upstream number.",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "none",
+              "captcha_required",
+              "email_code_required",
+              "busy"
+            ],
+            "description": "`busy` while another request of the attempt runs."
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the attempt (and the encrypted login HoYoverse needs again) is dropped."
+          },
+          "email_hint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The account with most of it masked, e.g. `s***@example.com`."
+          },
+          "captcha": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GeetestChallenge"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The CAPTCHA to solve; null after a refused result until `POST /me/hoyolab/login/captcha/refresh`."
+          },
+          "captcha_for": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "login",
+              "email_code",
+              null
+            ],
+            "description": "What the solved CAPTCHA continues: the login, or a new email code."
+          },
+          "resend_available_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "No new email code before this (60 seconds apart, at most 3 per attempt)."
+          },
+          "code_attempts_left": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Email codes that may still be checked (5 per attempt)."
+          }
+        }
+      },
+      "HoyoverseLinked": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "state",
+          "hoyolab_uid",
+          "newly_linked",
+          "redemption_started"
+        ],
+        "description": "The login finished: the minted `ltoken_v2` passed both identity checks, roles were synced, and the link stores the `stoken`, `mid`, `ltoken_v2` and `cookie_token_v2` (all-or-nothing). A Cookie-invalid state, a redemption pause and a refused-`stoken` record end as after a Cookie re-registration.",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "linked"
+            ]
+          },
+          "hoyolab_uid": {
+            "type": "string"
+          },
+          "newly_linked": {
+            "type": "boolean",
+            "description": "The user had no verified link before (the login created it)."
+          },
+          "redemption_started": {
+            "type": "boolean",
+            "description": "Codes were waiting, so one redemption run started."
+          }
+        }
+      },
+      "HoyoverseLoginStep": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/HoyoverseLoginAttempt"
+          },
+          {
+            "$ref": "#/components/schemas/HoyoverseLinked"
+          }
+        ]
+      },
+      "HoyoverseLoginError": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "error",
+          "message",
+          "attempt"
+        ],
+        "description": "A refused login step. The UI shows its own text per `error`; `message` is a static English diagnostic. No retcode or upstream message (operators read those in the log and `ahd_hoyoverse_login_retcodes_total`). Session, account and storage errors use `CommonError` instead.",
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "wrong_credentials",
+              "captcha_failed",
+              "code_wrong",
+              "rate_limited",
+              "account_mismatch",
+              "upstream_unreachable",
+              "upstream_unknown",
+              "login_not_started",
+              "wrong_step",
+              "login_busy",
+              "invalid_input"
+            ],
+            "description": "422 `wrong_credentials` (HoYoverse refused the account or password; attempt dropped), 422 `captcha_failed` (load a new CAPTCHA; attempt kept), 422 `code_wrong` (attempt kept), 429 `rate_limited` (`retry_at` when AHD knows it), 409 `account_mismatch` (not the linked account; nothing stored), 502 `upstream_unreachable` / `upstream_unknown` (nothing stored), 404 `login_not_started` (none, cancelled, finished or expired), 409 `wrong_step`, 409 `login_busy`, 400 `invalid_input`."
+          },
+          "message": {
+            "type": "string"
+          },
+          "attempt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HoyoverseLoginAttempt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The attempt when the user can go on with it; null when it ended."
+          },
+          "retry_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "`rate_limited` only: when another start is admitted (null when HoYoverse limited the account)."
+          },
+          "hoyolab_uid": {
+            "type": "string",
+            "description": "`account_mismatch` only: the linked HoYoLAB UID."
+          },
+          "login_uid": {
+            "type": "string",
+            "description": "`account_mismatch` only: the account the login returned."
+          }
+        }
+      },
+      "HoyoverseLoginStartInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "account",
+          "password"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "The HoYoverse account (usually its email address)."
+          },
+          "password": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "format": "password",
+            "description": "Sent to HoYoverse once, RSA-encrypted; never stored or logged."
+          }
+        }
+      },
+      "HoyoverseCaptchaResultInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "session_id"
+        ],
+        "description": "The Geetest widget's `getValidate()` for the CAPTCHA's version, with its `session_id`. v3: `geetest_challenge`, `geetest_validate`, `geetest_seccode`; v4: `captcha_id`, `lot_number`, `pass_token`, `gen_time`, `captcha_output` (all required for that version).",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "enum": [
+              3,
+              4
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "geetest_challenge": {
+            "type": "string"
+          },
+          "geetest_validate": {
+            "type": "string"
+          },
+          "geetest_seccode": {
+            "type": "string"
+          },
+          "captcha_id": {
+            "type": "string"
+          },
+          "lot_number": {
+            "type": "string"
+          },
+          "pass_token": {
+            "type": "string"
+          },
+          "gen_time": {
+            "type": "string"
+          },
+          "captcha_output": {
+            "type": "string"
+          }
+        }
+      },
+      "HoyoverseCodeInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16,
+            "pattern": "^[A-Za-z0-9]+$"
           }
         }
       }

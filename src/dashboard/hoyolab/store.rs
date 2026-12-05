@@ -3,6 +3,7 @@ use super::{
     credentials::{CookieKey, Credentials},
     gateway::{Gateway, LiveGateway},
     operations::Operations,
+    renewal::RenewalStats,
 };
 use crate::dashboard::{
     auth::{
@@ -37,6 +38,8 @@ pub(in crate::dashboard) struct CookieStore<G: Gateway = LiveGateway> {
     pub(in crate::dashboard) tuning: Tuning,
     pub(super) key: Arc<CookieKey>,
     pub(super) closing: AtomicBool,
+    /// Token renewals since start (`/metrics`).
+    pub(in crate::dashboard) renewals: RenewalStats,
 }
 impl CookieStore<LiveGateway> {
     pub(in crate::dashboard) fn new(db: DatabaseConnection, key: Arc<CookieKey>) -> Self {
@@ -50,6 +53,7 @@ impl CookieStore<LiveGateway> {
             ),
             tuning: Tuning::default(),
             closing: AtomicBool::new(false),
+            renewals: RenewalStats::default(),
         }
     }
 }
@@ -162,6 +166,7 @@ impl<G: Gateway> CookieStore<G> {
             timezone: ScheduleZone::Fixed(FixedOffset::east_opt(9 * 3600).unwrap()),
             tuning: Tuning::default(),
             closing: AtomicBool::new(false),
+            renewals: RenewalStats::default(),
         }
     }
 
@@ -230,6 +235,9 @@ impl<G: Gateway> CookieStore<G> {
             row.redemption_credentials = Set(cookie.redemption().is_some());
             row.redemption_action = Set(None);
             row.redemption_action_at = Set(None);
+            row.renewal_credentials = Set(cookie.has_renewal());
+            row.renewal_rejected_at = Set(None);
+            row.renewed_at = Set(None);
             row.update(&tx).await?;
         } else {
             hoyolab_account::ActiveModel {
@@ -245,6 +253,9 @@ impl<G: Gateway> CookieStore<G> {
                 redemption_credentials: Set(cookie.redemption().is_some()),
                 redemption_action: Set(None),
                 redemption_action_at: Set(None),
+                renewal_credentials: Set(cookie.has_renewal()),
+                renewal_rejected_at: Set(None),
+                renewed_at: Set(None),
             }
             .insert(&tx)
             .await?;
@@ -254,6 +265,110 @@ impl<G: Gateway> CookieStore<G> {
             Some(fresh.user.id),
             fresh.user.id,
             "hoyolab_cookie_submitted",
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Stores a pasted `stoken` (v2) and its MID on the verified link, without contacting
+    /// HoYoverse: the MID must be the linked Cookie's `ltmid_v2` (`Mismatch` otherwise).
+    /// The first renewal shows whether the `stoken` works. A record of a refused `stoken`
+    /// and the last renewal time are cleared. NotFound without a verified link.
+    pub(in crate::dashboard) async fn attach_stoken(
+        &self,
+        actor: &Identity,
+        stoken: &str,
+        mid: &str,
+    ) -> Result<()> {
+        // Serialize with renewals, which read and rewrite the same sealed credentials.
+        let _operation = self.operations.acquire(actor.user.id).await;
+        let tx = self.db.begin().await?;
+        let fresh = self.actor_locked(&tx, actor).await?;
+        // A session-only operation: an API token never reaches it.
+        Sessions::authenticate(&tx, &actor.token_hash).await?;
+        let Some(row) = hoyolab_account::Entity::find()
+            .filter(hoyolab_account::Column::OwnerUserId.eq(fresh.user.id))
+            .one(&tx)
+            .await?
+            .filter(|row| {
+                row.hoyolab_uid.is_some()
+                    && matches!(row.auth_status.as_str(), "verified" | "cookie_invalid")
+            })
+        else {
+            return Err(Error::NotFound);
+        };
+        let cookie = self
+            .key
+            .open(
+                fresh.user.id,
+                row.hoyolab_uid.as_deref(),
+                row.sealed_credentials()?,
+            )?
+            .with_stoken(stoken, mid)?;
+        let sealed = self
+            .key
+            .seal(fresh.user.id, row.hoyolab_uid.as_deref(), &cookie)?;
+        let mut row = row.into_active_model();
+        row.encrypted_credentials = Set(Some(sealed));
+        row.renewal_credentials = Set(true);
+        row.renewal_rejected_at = Set(None);
+        row.renewed_at = Set(None);
+        row.updated_at = Set(Utc::now());
+        row.update(&tx).await?;
+        record(
+            &tx,
+            Some(fresh.user.id),
+            fresh.user.id,
+            "hoyolab_stoken_saved",
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Turns automatic renewal off: forgets only the stored `stoken` and its MID, and
+    /// keeps the Cookie, its verification and every other state. NotFound when there is
+    /// no stored `stoken` (nor a record of a refused one) to forget.
+    pub(in crate::dashboard) async fn remove_stoken(&self, actor: &Identity) -> Result<()> {
+        // Serialize with renewals so none stores the stoken again right after.
+        let _operation = self.operations.acquire(actor.user.id).await;
+        let tx = self.db.begin().await?;
+        let fresh = self.actor_locked(&tx, actor).await?;
+        // A session-only operation: an API token never reaches it.
+        Sessions::authenticate(&tx, &actor.token_hash).await?;
+        let Some(row) = hoyolab_account::Entity::find()
+            .filter(hoyolab_account::Column::OwnerUserId.eq(fresh.user.id))
+            .one(&tx)
+            .await?
+            .filter(|row| {
+                row.auth_status != "removed"
+                    && (row.renewal_credentials || row.renewal_rejected_at.is_some())
+            })
+        else {
+            return Err(Error::NotFound);
+        };
+        let blob = row.sealed_credentials()?;
+        let cookie = self
+            .key
+            .open(fresh.user.id, row.hoyolab_uid.as_deref(), blob)?;
+        let sealed = self.key.seal(
+            fresh.user.id,
+            row.hoyolab_uid.as_deref(),
+            &cookie.without_renewal(),
+        )?;
+        let mut row = row.into_active_model();
+        row.encrypted_credentials = Set(Some(sealed));
+        row.renewal_credentials = Set(false);
+        row.renewal_rejected_at = Set(None);
+        row.renewed_at = Set(None);
+        row.updated_at = Set(Utc::now());
+        row.update(&tx).await?;
+        record(
+            &tx,
+            Some(fresh.user.id),
+            fresh.user.id,
+            "hoyolab_stoken_removed",
         )
         .await?;
         tx.commit().await?;
@@ -295,6 +410,10 @@ impl<G: Gateway> CookieStore<G> {
             row.redemption_credentials = Set(false);
             row.redemption_action = Set(None);
             row.redemption_action_at = Set(None);
+            // The stoken goes with the Cookie.
+            row.renewal_credentials = Set(false);
+            row.renewal_rejected_at = Set(None);
+            row.renewed_at = Set(None);
             row.update(&tx).await?;
             reward_setting::Entity::update_many()
                 .col_expr(reward_setting::Column::Enabled, Expr::value(false))

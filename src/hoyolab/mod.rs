@@ -8,6 +8,11 @@ pub mod models;
 
 pub use client::{
     HoyolabClient, RecordAccount,
+    login::{
+        ActionTicket, Captcha, CaptchaResult, EmailAnswer, EncryptedLogin, LoginAnswer,
+        LoginClient, LoginProof, LoginTokens,
+    },
     redemption::{RedemptionAnswer, RedemptionClient, RedemptionReply, RedemptionRequest},
+    renewal::{RenewalCredentials, RenewedTokens, TokenRenewalClient, stoken_rejected},
 };
 pub use error::{Error, Result};

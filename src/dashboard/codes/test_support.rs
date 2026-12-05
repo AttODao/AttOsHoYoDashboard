@@ -109,6 +109,7 @@ async fn sealed_link(
         redemption_credentials: Set(redemption),
         redemption_action: Set(None),
         redemption_action_at: Set(None),
+        ..Default::default()
     }
     .insert(db)
     .await

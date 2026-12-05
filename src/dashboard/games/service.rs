@@ -5,6 +5,7 @@ use crate::dashboard::{
     error::{Error, Result},
     hoyolab::{
         gateway::{self, Gateway, LiveGateway},
+        renewal::{RenewalTarget, Trigger},
         store::CookieStore,
     },
 };
@@ -160,7 +161,7 @@ impl<G: Gateway> Games<G> {
     async fn status_as(&self, who: Requester<'_>, id: Uuid, reuse: Reuse) -> Result<GameStatus> {
         let _operation = self.store.operations.acquire(who.owner()).await;
         let now = Utc::now();
-        let (link, cookie) = match who {
+        let (link, mut cookie) = match who {
             Requester::Session(actor) => self.store.ready_link(actor).await?,
             Requester::Owner(owner) => {
                 let tx = self.store.db.begin().await?;
@@ -212,7 +213,17 @@ impl<G: Gateway> Games<G> {
             uid: account.game_uid.clone(),
             server: account.region.clone(),
         };
-        match self.store.gateway.note(&cookie, game, &record).await {
+        let record = &record;
+        let fetched = self
+            .store
+            .renewing(
+                RenewalTarget::of(&link),
+                &mut cookie,
+                Trigger::Read,
+                |cookie| async move { self.store.gateway.note(&cookie, game, record).await },
+            )
+            .await;
+        match fetched {
             Ok(raw) => {
                 let fetched_at = Utc::now();
                 let payload = summarize(game, fetched_at, &raw);

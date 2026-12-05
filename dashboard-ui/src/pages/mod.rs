@@ -24,6 +24,7 @@ mod events;
 mod expeditions;
 mod game_tabs;
 mod hoyolab;
+mod hoyoverse_login;
 mod icons;
 mod notifications;
 mod rewards;

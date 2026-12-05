@@ -48,12 +48,33 @@ const rewardSettings=['genshin','starrail'].map((game_kind,i)=>({id:uid(20+i),ga
 const hoursAgo=h=>new Date(Date.now()-h*3600e3).toISOString();
 // Redemption codes: stored state only (never HoYoLAB); the checks below change these.
 const codeGift=code=>`https://genshin.hoyoverse.com/en/gift?code=${code}`;
-let codeRedemption={available:true,redemption_credentials:true,action_required:null,action_at:null,running:false,pending:1,bulk:[{game_account_id:uid(6),game_kind:'genshin',game_uid:'600000006',region:'os_usa',mode:'notify',codes:2},{game_account_id:uid(8),game_kind:'starrail',game_uid:'700000008',region:'prod_official_usa',mode:'off',codes:1}]};
+let codeRedemption={available:true,redemption_credentials:true,action_required:null,action_at:null,remedy:null,running:false,pending:1,bulk:[{game_account_id:uid(6),game_kind:'genshin',game_uid:'600000006',region:'os_usa',mode:'notify',codes:2},{game_account_id:uid(8),game_kind:'starrail',game_uid:'700000008',region:'prod_official_usa',mode:'off',codes:1}]};
 const codeCatalogue={enabled:true,last_success_at:hoursAgo(1),consecutive_failures:0,next_fetch_at:hoursAgo(-2),codes:[{id:uid(90),game_kind:'genshin',code:'GENSHINGIFT',rewards:'Primogem*60;Mora*10000',first_seen_at:hoursAgo(5)},{id:uid(91),game_kind:'starrail',code:'STARRAILGIFT',rewards:'',first_seen_at:hoursAgo(30)}]};
 const codeSettings=[{game_account_id:uid(5),game_kind:'genshin',game_uid:'600000005',region:'os_usa',mode:'auto'},{game_account_id:uid(6),game_kind:'genshin',game_uid:'600000006',region:'os_usa',mode:'notify'},{game_account_id:uid(8),game_kind:'starrail',game_uid:'700000008',region:'prod_official_usa',mode:'off'}];
 const codeHistory=[{game_account_id:uid(5),game_kind:'genshin',game_uid:'600000005',code_id:uid(90),code:'GENSHINGIFT',source:'catalogue',state:'redeemed',retcode:0,updated_at:hoursAgo(2),next_attempt_at:null,redeem_url:codeGift('GENSHINGIFT')},{game_account_id:uid(6),game_kind:'genshin',game_uid:'600000006',code_id:uid(90),code:'GENSHINGIFT',source:'catalogue',state:'available',updated_at:null,next_attempt_at:null,redeem_url:codeGift('GENSHINGIFT')},{game_account_id:uid(5),game_kind:'genshin',game_uid:'600000005',code_id:null,code:'TYPEDCODE1',source:'manual',state:'invalid',retcode:-2003,updated_at:hoursAgo(3),next_attempt_at:null,redeem_url:null},{game_account_id:uid(5),game_kind:'genshin',game_uid:'600000005',code_id:null,code:'RANKCODE22',source:'manual',state:'rank_too_low',updated_at:hoursAgo(4),next_attempt_at:hoursAgo(-20),redeem_url:null}];
 let adminCodes={enabled:true,interval_minutes:180,source_host:'hoyo-codes.seria.moe',last_attempt_at:hoursAgo(1),last_success_at:null,consecutive_failures:2,last_error:'timeout',next_fetch_at:hoursAgo(-2),catalogue:{genshin:{listed:1},starrail:{listed:1}},redemption:{auto_users:1,auto_uids:1,action_required_users:0,unknown:0}};
 const codePatches=[],codeEntries=[],codeListed=[],adminCodeSaves=[];let codeRuns=0;
+// HoYoverse login mock (the shapes of `docs/dashboard-api.json` HoyoverseLogin*): each request that reaches
+// HoYoverse takes the next answer from `hoyoverseScript` ('captcha3', 'captcha4', 'email', 'linked', or a
+// HoyoverseLoginError code). The password is checked to be sent and never recorded.
+let hoyoverseScript=[],hoyoverseAttempt=null,hoyoverseRenewal={renewal_credentials:false,renewal_rejected:false};const hoyoverseRequests=[],stokenPastes=[];
+const hoyoverseNone={state:'none',expires_at:null,email_hint:null,captcha:null,captcha_for:null,resend_available_at:null,code_attempts_left:null};
+const hoyoverseCaptcha=version=>version===4?{version:4,session_id:'synthetic-session-4',gt:null,challenge:null,new_captcha:true,captcha_id:'synthetic-captcha-id',risk_type:'slide',user_info:'{"session_id":"synthetic-session-4"}',api_server:'gcaptcha4.captchami.com'}:{version:3,session_id:'synthetic-session-3',gt:'synthetic-gt',challenge:'synthetic-challenge',new_captcha:true,captcha_id:null,risk_type:null,user_info:null,api_server:'api-na.geetest.com'};
+const hoyoverseErrors={wrong_credentials:422,captcha_failed:422,code_wrong:422,rate_limited:429,account_mismatch:409,upstream_unreachable:502,upstream_unknown:502,login_not_started:404,wrong_step:409,login_busy:409,invalid_input:400};
+function hoyoverseAnswer(res,fallback,captchaFor='login'){
+ const next=hoyoverseScript.shift()||fallback;const base={...hoyoverseNone,expires_at:hoursAgo(-1/6),email_hint:'s***@example.test'};
+ if(next==='captcha3'||next==='captcha4'){hoyoverseAttempt={...base,state:'captcha_required',captcha:hoyoverseCaptcha(next==='captcha4'?4:3),captcha_for:captchaFor};return json(res,hoyoverseAttempt);}
+ if(next==='email'){hoyoverseAttempt={...base,state:'email_code_required',resend_available_at:hoursAgo(-1/60),code_attempts_left:5};return json(res,hoyoverseAttempt);}
+ if(next==='linked'){const newly=!verified;hoyoverseAttempt=null;verified=true;cookieSaved=true;hoyoverseRenewal={renewal_credentials:true,renewal_rejected:false,renewed_at:null};return json(res,{state:'linked',hoyolab_uid:'123',newly_linked:newly,redemption_started:false});}
+ const kept=['captcha_failed','code_wrong','rate_limited','upstream_unreachable','wrong_step','login_busy'].includes(next)&&hoyoverseAttempt;
+ if(next==='captcha_failed'&&kept)hoyoverseAttempt={...hoyoverseAttempt,captcha:null};
+ if(next==='code_wrong'&&kept)hoyoverseAttempt={...hoyoverseAttempt,code_attempts_left:Math.max(0,hoyoverseAttempt.code_attempts_left-1)};
+ if(!kept)hoyoverseAttempt=null;
+ const error={error:next,message:'synthetic static diagnostic',attempt:kept?hoyoverseAttempt:null};
+ if(next==='rate_limited')error.retry_at=hoyoverseAttempt?null:hoursAgo(-0.1);
+ if(next==='account_mismatch'){error.hoyolab_uid='123';error.login_uid='456';}
+ return json(res,error,hoyoverseErrors[next]||502);
+}
 // Backend error codes (gateway::error_code) must never be rendered raw in settings.
 let sessions=[{id:uid(50),created_at:hoursAgo(2),last_seen_at:hoursAgo(0.1),expires_at:hoursAgo(-100),user_agent:'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36',current:true},{id:uid(51),created_at:hoursAgo(30),last_seen_at:null,expires_at:hoursAgo(-70),user_agent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1',current:false},{id:uid(52),created_at:hoursAgo(50),last_seen_at:null,expires_at:hoursAgo(-50),user_agent:null,current:false}];
 let apiTokens=[],passkeyOptionsBody;
@@ -99,7 +120,7 @@ const server=http.createServer(async(req,res)=>{
    if(!actor||sessionExpired)return json(res,{error:'unauthorized'},401);
    if(p==='/api/v1/me'&&req.method==='DELETE'){assert.deepEqual(body,{current_password:'wrong-synthetic-password',confirmation:user.username});return json(res,{error:'unauthorized'},401);}
    if(p==='/api/v1/me')return json(res,{...actor,onboarding:{password_change_required:actor.must_change_password,cookie_setup_complete:verified,cookie_status:verified?'verified':cookieSaved?'pending_verification':'not_configured',verification_available:true},capabilities:{reward_posting_available:true}});
-   if(p==='/api/v1/me/hoyolab'){await settingsGate;return json(res,{id:cookieSaved||verified?uid(2):null,hoyolab_uid:verified?'123':null,status:verified?'verified':cookieSaved?'pending_verification':'not_configured',setup_complete:verified,updated_at:cookieSaved||verified?hoursAgo(1):null,verification_available:true,redemption_credentials:codeRedemption.redemption_credentials});}
+   if(p==='/api/v1/me/hoyolab'){await settingsGate;return json(res,{id:cookieSaved||verified?uid(2):null,hoyolab_uid:verified?'123':null,status:verified?'verified':cookieSaved?'pending_verification':'not_configured',setup_complete:verified,updated_at:cookieSaved||verified?hoursAgo(1):null,verification_available:true,redemption_credentials:codeRedemption.redemption_credentials,renewal_credentials:hoyoverseRenewal.renewal_credentials,renewal_rejected:hoyoverseRenewal.renewal_rejected,renewed_at:hoyoverseRenewal.renewed_at||null,renewal_rejected_at:hoyoverseRenewal.renewal_rejected_at||null,remedy:hoyoverseRenewal.renewal_rejected?'hoyoverse_login':null});}
    if(p==='/api/v1/me/password'){
     assert.equal(req.method,'PUT');
     if(expirePasswordSession){sessionExpired=true;return json(res,{error:'unauthorized'},401);}
@@ -115,6 +136,19 @@ const server=http.createServer(async(req,res)=>{
    // Intentionally empty/malformed success bodies exercise client-only acknowledgement policy, not the backend JSON contract.
    if(p==='/api/v1/me/hoyolab/cookie'){assert.equal(actor.must_change_password,false);assert.ok(body.cookie.startsWith('ltuid_v2=123;'));cookieSaved=true;res.writeHead(202,{'Content-Type':'application/json'});return res.end('ignored acknowledgement');}
    if(p==='/api/v1/me/hoyolab/sync'){assert.equal(req.method,'POST');assert.deepEqual(body,{});assert.ok(verified);res.writeHead(204);return res.end();}
+   if(p==='/api/v1/me/hoyolab/login'&&req.method==='GET')return json(res,hoyoverseAttempt||hoyoverseNone);
+   if(p==='/api/v1/me/hoyolab/login'&&req.method==='DELETE'){hoyoverseAttempt=null;res.writeHead(204);return res.end();}
+   if(p==='/api/v1/me/hoyolab/login'){assert.equal(req.method,'POST');assert.deepEqual(Object.keys(body).sort(),['account','password']);assert.ok(body.account&&typeof body.password==='string'&&body.password.length>0);hoyoverseRequests.push({path:p,account:body.account});return hoyoverseAnswer(res,'captcha3');}
+   if(p.startsWith('/api/v1/me/hoyolab/login/')){
+    assert.equal(req.method,'POST');hoyoverseRequests.push({path:p,body:p.endsWith('/code')?{code:body.code}:body});
+    if(!hoyoverseAttempt)return json(res,{error:'login_not_started',message:'synthetic static diagnostic',attempt:null},404);
+    if(p==='/api/v1/me/hoyolab/login/captcha'){assert.equal(hoyoverseAttempt.state,'captcha_required');assert.ok(hoyoverseAttempt.captcha,'a result needs a loaded CAPTCHA');assert.equal(body.version,hoyoverseAttempt.captcha.version);assert.equal(body.session_id,hoyoverseAttempt.captcha.session_id);return hoyoverseAnswer(res,hoyoverseAttempt.captcha_for==='email_code'?'email':'linked',hoyoverseAttempt.captcha_for);}
+    if(p==='/api/v1/me/hoyolab/login/captcha/refresh'){assert.deepEqual(body,{});assert.equal(hoyoverseAttempt.state,'captcha_required');return hoyoverseAnswer(res,'captcha3',hoyoverseAttempt.captcha_for);}
+    if(p==='/api/v1/me/hoyolab/login/email'){assert.deepEqual(body,{});assert.equal(hoyoverseAttempt.state,'email_code_required');return hoyoverseAnswer(res,'email','email_code');}
+    if(p==='/api/v1/me/hoyolab/login/code'){assert.deepEqual(Object.keys(body),['code']);assert.match(body.code,/^[A-Za-z0-9]{1,16}$/);assert.equal(hoyoverseAttempt.state,'email_code_required');return hoyoverseAnswer(res,'linked');}
+   }
+   if(p==='/api/v1/me/hoyolab/stoken'&&req.method==='PUT'){assert.deepEqual(Object.keys(body).sort(),['mid','stoken']);assert.ok(verified);stokenPastes.push(body.mid);if(body.mid!=='synthetic-mid')return json(res,{error:'conflict',message:'the mid differs from ltmid_v2 of the linked Cookie'},409);hoyoverseRenewal={renewal_credentials:true,renewal_rejected:false,renewed_at:null};res.writeHead(204);return res.end();}
+   if(p==='/api/v1/me/hoyolab/stoken'){assert.equal(req.method,'DELETE');if(!hoyoverseRenewal.renewal_credentials&&!hoyoverseRenewal.renewal_rejected)return json(res,{error:'not_found',message:'resource not found'},404);hoyoverseRenewal={renewal_credentials:false,renewal_rejected:false};res.writeHead(204);return res.end();}
    if(p==='/api/v1/me/hoyolab/verify'){assert.equal(req.method,'POST');assert.deepEqual(body,{});verified=true;res.writeHead(204);return res.end();}
    if(p==='/api/v1/me/passkeys/options')return json(res,{challenge_id:uid(10),options:{publicKey:{challenge:Buffer.from('synthetic-browser-challenge-32-bytes').toString('base64url'),rp:{id:'localhost',name:'Synthetic UI check'},user:{id:Buffer.from('synthetic-user').toString('base64url'),name:user.username,displayName:user.username},pubKeyCredParams:[{type:'public-key',alg:-7}],timeout:60000,authenticatorSelection:{userVerification:'required',residentKey:'preferred'},attestation:'none'}}});
    if(p==='/api/v1/me/passkeys/verify'){
@@ -471,7 +505,10 @@ try{
  // The step notice leads with a symbol, and the Cookie steps are unfolded until a Cookie is stored.
  assert.equal(await page.locator('#hoyolab-step > svg[aria-hidden=true]').count(),1);
  assert.ok(await page.locator('details.hint-fold').evaluate(e=>e.open&&e.querySelector('summary').textContent==='How to get the cookie'&&e.querySelector('summary').getBoundingClientRect().height>=48));
- assert.equal(await button('Save').getAttribute('data-style'),'primary');
+ assert.equal(await button('Save').getAttribute('data-style'),'secondary','the HoYoverse login is the one primary action');
+ assert.equal(await page.locator('#hoyoverse-login').getAttribute('data-style'),'primary');
+ assert.equal(await page.locator('#hoyoverse-login').innerText(),'Log in to HoYoverse');
+ assert.equal(await page.locator('.advanced-fold').count(),0,'no stoken paste before a HoYoLAB account is linked');
  assert.equal(await button('Verify').getAttribute('data-style'),'secondary');
  assert.ok(await button('Verify').isDisabled(),'nothing to verify before saving');
  assert.equal(await button('Sync UIDs').getAttribute('aria-describedby'),'hoyolab-sync-hint');
@@ -1361,7 +1398,9 @@ try{
  await page.locator('#codes-refresh').click();await page.locator('#codes-action').waitFor();await idle();
  // The notice's button opens the Cookie steps; pasting a Cookie without cookie_token_v2 over
  // one that redeems is warned about before saving.
- await page.locator('#codes-action').getByRole('button').click();await page.locator('#settings-tab-link[aria-selected=true]').waitFor();await idle();
+ assert.equal(await page.locator('#codes-login-offer').innerText(),enText['codes.action_cookie_offer'],'without an stoken the notice offers the HoYoverse login');
+ assert.equal(await page.locator('#codes-login').getAttribute('data-style'),'primary');
+ await page.locator('#codes-action').getByRole('button',{name:enText['codes.open_link_tab'],exact:true}).click();await page.locator('#settings-tab-link[aria-selected=true]').waitFor();await idle();
  assert.ok((await page.locator('#hoyolab-cookie-redemption').textContent()).includes('log out of HoYoLAB'),'the steps say how to get a fresh cookie_token_v2');
  await page.locator('#hoyolab-cookie').fill('ltuid_v2=123; ltoken_v2=synthetic-browser-token; ltmid_v2=synthetic-mid');
  await page.locator('#hoyolab-cookie').blur();
@@ -1392,6 +1431,232 @@ try{
  assert.equal(await page.locator('#code-hint .status-mark').getAttribute('title'),'1 code redeemed in the last 24 hours','one code reads in the singular');
  assert.equal(await page.locator('#code-hint li').count(),1,'one chip at most');
  assert.deepEqual(errors,[],'the codes tab raises no browser errors');
+ // HoYoverse login and automatic renewal (approved mockup, variant A): the steps run inline in
+ // the link tab, never in a dialog; Geetest is a local stand-in on its real URLs (the CSP is the
+ // server's). Synthetic answers only, no HoYoverse request.
+ stage='hoyoverse';
+ const geetestLoads=[];
+ const fakeGeetest=version=>`(function(){
+  const init=function(params,ready){
+   window.__fakeGeetestParams=params;window.__fakeGeetestShown=0;const on={};
+   const widget={onReady:f=>{on.ready=f;},onSuccess:f=>{on.success=f;},onError:f=>{on.error=f;},onClose:f=>{on.close=f;},
+    verify:()=>{window.__fakeGeetestShown++;},showCaptcha:()=>{window.__fakeGeetestShown++;},destroy:()=>{window.__fakeGeetestDestroyed=(window.__fakeGeetestDestroyed||0)+1;},
+    getValidate:()=>${version}===3?{geetest_challenge:'c',geetest_validate:'v',geetest_seccode:'v|jordan'}:{lot_number:'l',pass_token:'p',gen_time:'1',captcha_output:'o',captcha_id:params.captchaId}};
+   window.__fakeGeetest=on;ready(widget);setTimeout(()=>on.ready&&on.ready(),0);
+  };
+  if(${version}===3)window.initGeetest=init;else window.initGeetest4=init;
+ })();`;
+ await page.route(/^https:\/\/static\.geetest\.com\//,route=>{const url=route.request().url();geetestLoads.push(url);return route.fulfill({contentType:'text/javascript',body:fakeGeetest(url.includes('gt4')?4:3)});});
+ const shots=!process.argv.includes('--normal-motion');
+ const loginShot=async(name,{dialog=false}={})=>{
+  if(!shots)return;
+  for(const [width,theme] of [[1280,'light'],[1280,'dark'],[360,'light'],[360,'dark']]){
+   await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;},theme);
+   await page.setViewportSize({width,height:width===360?800:900});await page.waitForTimeout(80);
+   if(dialog)await page.locator('dialog[open] .actions').last().evaluate(e=>e.scrollIntoView({block:'end'}));
+   await page.screenshot({path:path.join(root,`target/ui-hoyoverse-${name}-${width}-${theme}.png`),fullPage:!dialog});
+  }
+  await page.evaluate(()=>{document.documentElement.dataset.theme='dark';});
+  await page.setViewportSize({width:1280,height:900});await page.waitForTimeout(50);
+ };
+ const metricValue=label=>page.locator('.link-tab > dl.metric-list .metric').filter({has:page.locator(`dt:text-is("${label}")`)}).locator('dd');
+ const renewalValue=async()=>(await metricValue(enText['hoyolab.renewal_status']).innerText()).replace(/\s+/g,' ').trim();
+ await settings('link');await page.locator('#hoyoverse-login').waitFor();await idle();
+ // The link state arrives after the tab draws.
+ if(verified)await page.waitForFunction(()=>[...document.querySelectorAll('.link-tab > dl.metric-list dd')].some(dd=>dd.innerText.trim()==='123'));
+ if(!verified){
+  // Unlinked: the login links the account; no stoken paste yet.
+  assert.equal(await renewalValue(),enText['hoyolab.renewal_needs_link']);
+  assert.equal(await page.locator('.advanced-fold').count(),0);
+  await page.locator('#hoyoverse-login').click();await page.locator('#login-account-hint').waitFor();
+  assert.equal(await page.locator('#login-account-hint').innerText(),enText['hoyoverse.account_hint_nolink']);
+  await page.locator('#login-cancel').click();await page.locator('#hoyoverse-login').waitFor();
+  verified=true;cookieSaved=true;await page.reload();await page.locator('#renewal-remove, #hoyoverse-login').first().waitFor();await idle();
+ }
+ // Linked without an stoken: "not set up", the login is the primary action, the paste stays open.
+ assert.equal(await renewalValue(),enText['hoyolab.renewal_off']);
+ assert.equal(await metricValue(enText['hoyolab.renewed_at']).count(),0,'no last-renewal row without an stoken');
+ assert.equal(await page.locator('#hoyoverse-login').getAttribute('data-style'),'primary');
+ assert.equal(await page.locator('#renewal-remove').count(),0);
+ assert.equal(await page.locator('#paste-title').innerText(),enText['hoyolab.paste_title']);
+ assert.deepEqual(await page.locator('.link-tab > section').evaluateAll(sections=>sections.map(e=>e.className)),['renewal-section page-stack','paste-section page-stack'],'renewal first, then the paste');
+ await loginShot('off');
+ // The login form: focus moves to the section heading; the password is a current-password field.
+ await page.locator('#hoyoverse-login').click();await page.locator('#login-email').waitFor();
+ assert.equal(await page.evaluate(()=>document.activeElement.id),'renewal-title','the steps start at the section heading');
+ await page.keyboard.press('Tab');
+ assert.equal(await page.evaluate(()=>document.activeElement.id),'login-email','the email address is the next stop');
+ assert.equal(await page.locator('#login-email').getAttribute('autocomplete'),'username');
+ assert.equal(await page.locator('#login-password').getAttribute('autocomplete'),'current-password');
+ assert.equal(await page.locator('#login-password').getAttribute('type'),'password');
+ assert.equal(await page.locator('#login-account-hint').innerText(),enText['hoyoverse.account_hint'].replace('{uid}','123'));
+ assert.equal(await page.locator('#login-privacy').innerText(),enText['hoyoverse.privacy']);
+ assert.deepEqual(await page.locator('.login-steps li').evaluateAll(items=>items.map(item=>[item.className,item.getAttribute('aria-current')])),[['setup-step current','step'],['setup-step upcoming',null]]);
+ assert.equal(await page.locator('.step-optional').innerText(),enText['hoyoverse.optional_steps']);
+ assert.equal(await page.locator('dialog[open]').count(),0,'the login never runs in a dialog');
+ await loginShot('form');
+ // A refused password: the field error, the password gone from the field and from storage.
+ hoyoverseScript=['wrong_credentials'];
+ await page.locator('#login-email').fill('someone@example.test');await page.locator('#login-password').fill('synthetic-hoyoverse-password');
+ await page.locator('#login-submit').click();await page.locator('#login-password-error').waitFor();
+ assert.equal(await page.locator('#login-password-error').innerText(),enText['hoyoverse.err_password']);
+ assert.equal(await page.locator('#login-password').getAttribute('aria-invalid'),'true');
+ assert.equal(await page.locator('#login-password').getAttribute('aria-describedby'),'login-privacy login-password-error');
+ assert.equal(await page.locator('#login-password').inputValue(),'','the password never stays after it was sent');
+ assert.equal(await page.locator('#login-email').inputValue(),'someone@example.test');
+ assert.ok(!(await page.evaluate(()=>JSON.stringify({...localStorage})+JSON.stringify({...sessionStorage}))).includes('synthetic-hoyoverse-password'),'nothing stores the password');
+ assert.deepEqual(hoyoverseRequests.at(-1),{path:'/api/v1/me/hoyolab/login',account:'someone@example.test'});
+ await loginShot('error-password');
+ // Too many attempts with and without a time; HoYoverse unreachable; an expired attempt.
+ for(const [code,text] of [['rate_limited',/^Too many login attempts\. Try again after .*\d\d:\d\d\.$/],['upstream_unreachable',new RegExp('^'+enText['hoyoverse.err_unreachable'].replace(/\./g,'\\.')+'$')]]){
+  hoyoverseScript=[code];await page.locator('#login-password').fill('synthetic-hoyoverse-password');
+  await page.locator('#login-submit').click();
+  await page.waitForFunction(source=>new RegExp(source).test(document.querySelector('#login-error')?.innerText||''),text.source);
+  assert.equal(await page.locator('#login-error').getAttribute('role'),'alert');
+  if(code==='rate_limited')await loginShot('error-rate');
+ }
+ // CAPTCHA (v4): Geetest's stand-in is loaded from its own host and opened in its popup; the
+ // shell stays usable while the result travels.
+ hoyoverseScript=['captcha4'];await page.locator('#login-password').fill('synthetic-hoyoverse-password');
+ await page.locator('#login-submit').click();await page.locator('#login-captcha[data-phase=shown]').waitFor();
+ assert.ok(geetestLoads.some(url=>url==='https://static.geetest.com/v4/gt4.js'),'the official v4 loader is requested');
+ assert.ok(await page.locator('script[src*="hoyoverse-captcha"]').count()===1,'the bridge comes from the dashboard itself');
+ assert.deepEqual(await page.evaluate(()=>{const p=window.__fakeGeetestParams;return [p.captchaId,p.riskType,p.product,p.apiServers,JSON.parse(p.userInfo).session_id,window.__fakeGeetestShown];}),['synthetic-captcha-id','slide','bind',['gcaptcha4.captchami.com'],'synthetic-session-4',1]);
+ assert.equal(await page.locator('meta[name=referrer]').getAttribute('content'),'no-referrer','Geetest gets no Referer');
+ assert.deepEqual(await page.locator('.login-steps li .step-label').allInnerTexts(),['Sign-in','Check','Done']);
+ assert.equal(await page.evaluate(()=>document.activeElement.id),'renewal-title','each new step is announced at the heading');
+ await loginShot('captcha');
+ let releaseCaptcha;const heldCaptcha=new Promise(resolve=>{releaseCaptcha=resolve;});let captchaHeld=0;
+ const holdCaptcha=async route=>{captchaHeld++;await heldCaptcha;await route.fallback();};
+ await page.route(url=>url.pathname==='/api/v1/me/hoyolab/login/captcha',holdCaptcha);
+ hoyoverseScript=['email'];
+ await page.evaluate(()=>window.__fakeGeetest.success());
+ await page.locator('.login-busy').waitFor();
+ assert.equal(await page.locator('.login-busy').innerText(),enText['hoyoverse.sending']);
+ assert.equal(await page.evaluate(()=>document.querySelector('fieldset.app-shell').disabled),false,'a HoYoverse wait never locks the shell');
+ assert.equal(await page.locator('#captcha-reload').getAttribute('aria-disabled'),'true');
+ assert.deepEqual(errors,[],'the widget result raises no browser error');
+ await loginShot('sending');
+ releaseCaptcha();await page.locator('#login-code').waitFor();await page.unroute(url=>url.pathname==='/api/v1/me/hoyolab/login/captcha',holdCaptcha);
+ assert.equal(captchaHeld,1);
+ assert.deepEqual(hoyoverseRequests.at(-1).body,{version:4,session_id:'synthetic-session-4',captcha_id:'synthetic-captcha-id',lot_number:'l',pass_token:'p',gen_time:'1',captcha_output:'o'});
+ assert.ok(await page.evaluate(()=>window.__fakeGeetestDestroyed>=1),'leaving the step removes the widget');
+ // The email code: a one-time-code field, the resend countdown, a wrong code beside the field.
+ assert.equal(await page.locator('#login-code').getAttribute('autocomplete'),'one-time-code');
+ assert.equal(await page.locator('#login-code').getAttribute('inputmode'),'numeric');
+ assert.equal(await page.locator('#login-code-hint').innerText(),enText['hoyoverse.email_body'].replace('{email}','s***@example.test'));
+ assert.match(await page.locator('#login-resend').innerText(),/^Resend code \(in \d+s\)$/);
+ assert.ok(await page.locator('#login-resend').isDisabled());
+ assert.deepEqual(await page.locator('.login-steps li .step-label').allInnerTexts(),['Sign-in','Check','Email code','Done']);
+ await loginShot('email');
+ hoyoverseScript=['code_wrong'];await page.locator('#login-code').fill('482 913');await page.locator('#login-code-submit').click();
+ await page.locator('#login-code-error').waitFor();
+ assert.equal(await page.locator('#login-code-error').innerText(),enText['hoyoverse.err_code_wrong']);
+ assert.deepEqual(hoyoverseRequests.at(-1).body,{code:'482913'},'spaces are dropped before sending');
+ await loginShot('error-code');
+ // Stored: the stoken is saved, renewal is on, the paste folds away with Sync outside.
+ hoyoverseScript=['linked'];await page.locator('#login-code-submit').click();await page.locator('#login-done').waitFor();
+ assert.equal(await page.locator('#login-done strong').innerText(),enText['hoyoverse.success_title']);
+ assert.equal(await page.locator('#login-done p').innerText(),enText['hoyoverse.success_body']);
+ await page.waitForFunction(text=>[...document.querySelectorAll('.link-tab > dl .metric')].some(m=>m.querySelector('dd')?.innerText.replace(/\s+/g,' ').trim()===text),enText['hoyolab.renewal_on']);
+ assert.equal(await metricValue(enText['hoyolab.renewed_at']).innerText(),enText['hoyolab.renewal_never']);
+ assert.equal(await page.locator('details.paste-fold').evaluate(e=>e.open),false,'the Cookie paste folds while renewal works');
+ assert.equal(await page.locator('.paste-section > .button-row #hoyolab-sync').count(),1,'Sync UIDs stays outside the fold');
+ assert.deepEqual(await page.locator('.login-steps li').evaluateAll(items=>items.map(item=>item.className)),['setup-step done','setup-step done','setup-step done','setup-step current']);
+ await loginShot('success');
+ await page.locator('#login-close').click();await page.locator('#renewal-remove').waitFor();
+ assert.equal(await page.locator('#hoyoverse-login').innerText(),enText['hoyoverse.relogin']);
+ assert.equal(await page.locator('#hoyoverse-login').getAttribute('data-style'),'secondary');
+ await loginShot('on');
+ // Turning renewal off asks first and keeps the Cookie.
+ await page.locator('#renewal-remove').click();await page.locator('#remove-stoken-dialog[open]').waitFor();
+ assert.equal(await page.locator('#remove-stoken-dialog p').innerText(),enText['hoyolab.renewal_remove_body']);
+ await loginShot('remove-dialog',{dialog:true});
+ await page.locator('#remove-stoken-dialog').getByRole('button',{name:enText['hoyolab.renewal_remove'],exact:true}).click();
+ await page.locator('.status.success').getByText(enText['hoyolab.renewal_removed'],{exact:true}).waitFor();await idle();
+ assert.equal(await renewalValue(),enText['hoyolab.renewal_off']);
+ // CAPTCHA v3, a failed check, a new check, and cancel (the attempt is dropped on the server).
+ await page.locator('#hoyoverse-login').click();await page.locator('#login-email').fill('someone@example.test');
+ hoyoverseScript=['captcha3'];await page.locator('#login-password').fill('synthetic-hoyoverse-password');await page.locator('#login-submit').click();
+ await page.locator('#login-captcha[data-phase=shown]').waitFor();
+ assert.ok(geetestLoads.includes('https://static.geetest.com/static/js/gt.0.5.0.js'),'the official v3 loader is requested');
+ assert.deepEqual(await page.evaluate(()=>{const p=window.__fakeGeetestParams;return [p.gt,p.challenge,p.api_server,p.product,p.https];}),['synthetic-gt','synthetic-challenge','api-na.geetest.com','bind',true]);
+ hoyoverseScript=['captcha_failed'];await page.evaluate(()=>window.__fakeGeetest.success());
+ await page.locator('#login-error').waitFor();
+ assert.equal(await page.locator('#login-error').innerText(),enText['hoyoverse.err_captcha_failed']);
+ assert.equal(await page.locator('#login-captcha').count(),0,'a failed check needs a new one');
+ assert.equal(await page.locator('#captcha-reload').getAttribute('data-style'),'primary');
+ await loginShot('error-captcha');
+ hoyoverseScript=['captcha3'];await page.locator('#captcha-reload').click();await page.locator('#login-captcha[data-phase=shown]').waitFor();
+ assert.equal(await page.locator('#login-error').count(),0);
+ // The widget's own error (an expired check) is shown without leaving the step.
+ await page.evaluate(()=>window.__fakeGeetest.error());await page.locator('#login-error').waitFor();
+ assert.equal(await page.locator('#login-error').innerText(),enText['hoyoverse.err_captcha_expired']);
+ const cancels=counts.get('/api/v1/me/hoyolab/login')||0;
+ await page.locator('#login-cancel').click();await page.locator('#hoyoverse-login').waitFor();
+ await page.waitForFunction(()=>true);await page.waitForTimeout(100);
+ assert.ok((counts.get('/api/v1/me/hoyolab/login')||0)>cancels,'cancel drops the attempt on the server');
+ assert.equal(hoyoverseAttempt,null);
+ // Another account, an unexpected answer, an expired attempt: no number, start over.
+ const startLogin=async code=>{hoyoverseScript=[code];await page.locator('#login-email').fill('someone@example.test');await page.locator('#login-password').fill('synthetic-hoyoverse-password');await page.locator('#login-submit').click();await page.locator('#login-error').waitFor();};
+ await page.locator('#hoyoverse-login').click();await startLogin('account_mismatch');
+ assert.equal(await page.locator('#login-error strong').innerText(),enText['hoyoverse.err_mismatch_title']);
+ assert.equal(await page.locator('#login-error p').innerText(),enText['hoyoverse.err_mismatch'].replace('{got}','456').replace('{uid}','123'));
+ assert.equal(await page.locator('.login-steps').count(),0,'a stopped login shows no progress');
+ await loginShot('error-mismatch');
+ await page.locator('#login-start-over').click();await startLogin('upstream_unknown');
+ assert.equal(await page.locator('#login-error p').innerText(),enText['hoyoverse.err_unknown']);
+ assert.doesNotMatch(await page.locator('.renewal-section').innerText(),/-?\d{3,}/,'no upstream number on screen');
+ await loginShot('error-unknown');
+ await page.locator('#login-start-over').click();await startLogin('login_not_started');
+ assert.equal(await page.locator('#login-error').innerText(),enText['hoyoverse.err_attempt_expired']);
+ await page.locator('#login-cancel').click();await page.locator('#hoyoverse-login').waitFor();
+ // A pasted stoken: the v2 form and the linked Cookie's mid; saving never contacts HoYoverse.
+ await page.locator('.advanced-fold summary').click();await page.locator('#stoken-value').waitFor();
+ assert.equal(await page.locator('#stoken-value').getAttribute('autocomplete'),'off');
+ await page.locator('#stoken-value').fill('synthetic-v1-stoken');await page.locator('#stoken-mid').fill('synthetic-mid');
+ await page.locator('#stoken-save').click();
+ assert.equal(await page.locator('#stoken-format').getAttribute('class'),'field-error');
+ assert.equal(await page.locator('#stoken-value').getAttribute('aria-invalid'),'true');
+ assert.equal(stokenPastes.length,0,'a v1 stoken is not sent');
+ await page.locator('#stoken-value').fill('v2_synthetic-pasted');await page.locator('#stoken-mid').fill('other-mid');
+ await page.locator('#stoken-save').click();await page.locator('#stoken-mid-error').waitFor();await idle();
+ assert.equal(await page.locator('#stoken-mid-error').innerText(),enText['hoyolab.mid_mismatch']);
+ await loginShot('advanced-error');
+ await page.locator('#stoken-mid').fill('synthetic-mid');await page.locator('#stoken-save').click();
+ await page.locator('.status.success').getByText(enText['hoyolab.stoken_saved'],{exact:true}).waitFor();await idle();
+ assert.equal(await renewalValue(),enText['hoyolab.renewal_on']);
+ assert.equal(await page.locator('#stoken-value').count()===0||await page.locator('#stoken-value').inputValue()==='',true,'the pasted stoken is cleared');
+ // HoYoverse refused the stored stoken: the failure, the login offered first, no number.
+ hoyoverseRenewal={renewal_credentials:false,renewal_rejected:true,renewal_rejected_at:hoursAgo(2)};
+ await page.reload();await page.locator('#renewal-failed').waitFor();await idle();
+ assert.match(await page.locator('#renewal-failed').innerText(),/^Automatic renewal failed at .*\d\d:\d\d\. The stored stoken may no longer work\. Log in to HoYoverse again\.$/);
+ assert.equal(await renewalValue(),enText['hoyolab.renewal_failed']);
+ assert.equal(await page.locator('#hoyoverse-login').getAttribute('data-style'),'primary');
+ assert.equal(await page.locator('#renewal-remove').count(),1);
+ await loginShot('renew-failed');
+ // The Codes tab: the renewal notice with "log in again", which opens the link tab's login.
+ codeRedemption={...codeRedemption,action_required:'cookie_invalid',action_at:hoursAgo(1),remedy:'hoyoverse_login'};
+ await page.locator('#settings-tab-codes').click();await page.locator('#codes-action').waitFor();await idle();
+ assert.equal(await page.locator('#codes-action strong').innerText(),enText['codes.action_renewal_title']);
+ assert.doesNotMatch(await page.locator('#codes-action').innerText(),/1071/);
+ assert.equal(await page.locator('#codes-relogin').getAttribute('data-style'),'primary');
+ await loginShot('codes-notice');
+ await page.locator('#codes-relogin').click();await page.locator('#login-email').waitFor();
+ assert.equal(new URL(page.url()).pathname,'/settings/link');
+ assert.equal(await page.evaluate(()=>document.activeElement.id),'renewal-title');
+ await page.locator('#login-cancel').click();await page.locator('#hoyoverse-login').waitFor();
+ codeRedemption={...codeRedemption,action_required:null,action_at:null,remedy:null};
+ // The dashboard's login-bonus notice says the same and offers the login.
+ rewardSettings[0].auth_status='cookie_invalid';
+ await page.locator('a.wordmark').click();await dashboard();await page.locator('#relogin-genshin').waitFor();
+ assert.ok((await page.locator('.bonus-attention').first().innerText()).startsWith(enText['dashboard.renewal_failed']));
+ await loginShot('dashboard-notice');
+ await page.locator('#relogin-genshin').click();await page.locator('#login-email').waitFor();
+ await page.locator('#login-cancel').click();await page.locator('#hoyoverse-login').waitFor();
+ rewardSettings[0].auth_status='ready';hoyoverseRenewal={renewal_credentials:false,renewal_rejected:false};hoyoverseScript=[];
+ assert.deepEqual(errors,[],'the HoYoverse login raises no browser errors');
+ await page.unroute(/^https:\/\/static\.geetest\.com\//);
  await settings('notifications');
  // Settings transfer: download the export, reject unreadable or invalid files, preview, then apply.
  await page.locator('#settings-tab-transfer').click();await idle();

@@ -6,6 +6,7 @@ use crate::dashboard::{
     hoyolab::{
         credentials::Credentials,
         gateway::{self, DailyState, Gateway},
+        renewal::{RenewalTarget, Trigger},
     },
     rewards::guard::reward_day,
 };
@@ -26,12 +27,21 @@ impl<G: Gateway> Rewards<G> {
         &self,
         actor: &Identity,
         link: &hoyolab_account::Model,
-        cookie: &Credentials,
+        cookie: &mut Credentials,
         setting_id: Uuid,
         game: GameKind,
         prior: Option<&reward_status_cache::Model>,
     ) -> Result<reward_status_cache::Model> {
-        match self.store.gateway.daily(cookie, game).await {
+        let daily = self
+            .store
+            .renewing(
+                RenewalTarget::of(link),
+                cookie,
+                Trigger::Read,
+                |cookie| async move { self.store.gateway.daily(&cookie, game).await },
+            )
+            .await;
+        match daily {
             Ok(state) => {
                 let awards = self.month_awards(cookie, game, prior).await;
                 self.recheck_actor_link(actor, link.id, link.credential_version, setting_id)

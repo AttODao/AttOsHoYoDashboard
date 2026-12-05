@@ -5,6 +5,7 @@ mod auth;
 mod codes;
 mod dashboard;
 mod hoyolab;
+mod hoyoverse_login;
 mod middleware;
 mod notifications;
 mod openapi;
@@ -56,6 +57,18 @@ fn config(secure_cookie: bool) -> Config {
 }
 
 fn app(accounts: Accounts) -> App {
+    app_with(
+        accounts,
+        crate::dashboard::hoyolab::login::test_support::ScriptedLogin::default(),
+    )
+}
+
+/// The app with a scripted HoYoverse login whose minted tokens a stand-in HoYoLAB checks:
+/// no HTTP test can reach HoYoverse or HoYoLAB through the login.
+fn app_with(
+    accounts: Accounts,
+    hoyoverse: crate::dashboard::hoyolab::login::test_support::ScriptedLogin,
+) -> App {
     let config = config(true);
     let operations = crate::dashboard::hoyolab::operations::Operations::default();
     let cookies = config.cookie_key.as_ref().map(|key| {
@@ -84,8 +97,21 @@ fn app(accounts: Accounts) -> App {
             crate::dashboard::codes::test_support::fast_tuning(),
         )) as Arc<dyn crate::dashboard::codes::redeem::RedemptionRuns>
     });
+    let hoyoverse = config.cookie_key.as_ref().map(|key| {
+        let mut store = CookieStore::for_test(
+            accounts.db.clone(),
+            Arc::clone(key),
+            crate::dashboard::hoyolab::login::test_support::Hoyolab::default(),
+        );
+        store.operations = operations.clone();
+        Arc::new(crate::dashboard::hoyolab::login::service::Logins::new(
+            Arc::new(store),
+            hoyoverse,
+        )) as Arc<dyn crate::dashboard::hoyolab::login::service::HoyoverseLogins>
+    });
     Arc::new(HttpState {
         cookies,
+        hoyoverse,
         operations,
         codes,
         redemption,

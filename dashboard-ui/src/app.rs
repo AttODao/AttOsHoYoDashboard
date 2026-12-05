@@ -1,5 +1,6 @@
 mod actions;
 mod browser_login;
+mod captcha;
 mod codes;
 mod credentials;
 mod data;
@@ -8,6 +9,7 @@ mod device_notifications;
 mod display;
 #[cfg(feature = "mobile")]
 mod home_widgets;
+mod hoyoverse_login;
 mod navigation;
 mod preferences;
 mod server;
@@ -253,7 +255,7 @@ mod browser {
     /// owning hook puts that component's scope back on the stack for each event, so call
     /// this (and `on_visible`/`on_system_theme_change`) from a hook initializer.
     #[cfg(target_arch = "wasm32")]
-    fn listen(
+    pub(super) fn listen(
         target: web_sys::EventTarget,
         event: &'static str,
         handler: impl FnMut(web_sys::Event) + 'static,

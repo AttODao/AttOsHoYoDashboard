@@ -779,6 +779,7 @@ mod tests {
     #[test]
     fn the_dashboard_hint_is_the_action_or_recent_redemptions_or_nothing() {
         let state = |action: Option<&str>| CodeRedemption {
+            remedy: None,
             available: true,
             redemption_credentials: true,
             action_required: action.map(str::to_owned),

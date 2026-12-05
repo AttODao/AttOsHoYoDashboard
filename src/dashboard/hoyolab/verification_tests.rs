@@ -731,3 +731,126 @@ async fn a_cookie_update_during_a_cookie_pause_replaces_the_redemption_token_and
     let unchanged = row(&store, actor.user.id).await;
     assert_eq!(unchanged.credential_version, after.credential_version);
 }
+
+fn stoken_cookie(uid: &str) -> String {
+    format!(
+        "{}; stoken=v2_synthetic_stoken; mid=synthetic_mid",
+        cookie(uid)
+    )
+}
+
+#[tokio::test]
+async fn an_stoken_follows_each_submitted_cookie_and_goes_with_the_cookie() {
+    let fixture = TestDatabase::new().await;
+    let (_, actor) = fixture.ready_admin().await;
+    let store = CookieStore::for_test(fixture.db.clone(), key(), Mock::new("42"));
+    // An stoken naming another account is refused before anything is stored.
+    assert!(matches!(
+        store
+            .submit(&actor, &format!("{}; stuid=43", stoken_cookie("42")))
+            .await,
+        Err(Error::Invalid(_))
+    ));
+    store.submit(&actor, &stoken_cookie("42")).await.unwrap();
+    assert!(row(&store, actor.user.id).await.renewal_credentials);
+    store.verify(&actor).await.unwrap();
+    let link = row(&store, actor.user.id).await;
+    assert_eq!(link.auth_status, "verified");
+    assert!(link.renewal_credentials);
+    let opened = store
+        .key
+        .open(
+            actor.user.id,
+            Some("42"),
+            link.sealed_credentials().unwrap(),
+        )
+        .unwrap();
+    assert!(opened.has_renewal());
+    // Reads never carry it.
+    assert!(!opened.as_str().contains("stoken"));
+
+    // A Cookie update without an stoken drops the stored one.
+    store.submit(&actor, &cookie("42")).await.unwrap();
+    let link = row(&store, actor.user.id).await;
+    assert!(!link.renewal_credentials);
+    let opened = store
+        .key
+        .open(
+            actor.user.id,
+            Some("42"),
+            link.sealed_credentials().unwrap(),
+        )
+        .unwrap();
+    assert!(!opened.has_renewal());
+
+    // A refused stoken stays on record until new credentials are submitted.
+    let mut refused = link.into_active_model();
+    refused.renewal_rejected_at = Set(Some(Utc::now()));
+    refused.update(&store.db).await.unwrap();
+    store.verify(&actor).await.unwrap();
+    assert!(
+        row(&store, actor.user.id)
+            .await
+            .renewal_rejected_at
+            .is_some()
+    );
+    store.submit(&actor, &stoken_cookie("42")).await.unwrap();
+    let link = row(&store, actor.user.id).await;
+    assert!(link.renewal_credentials);
+    assert_eq!(link.renewal_rejected_at, None);
+
+    // Removing the Cookie removes the stoken with it.
+    store.remove_cookie(&actor).await.unwrap();
+    let removed = row(&store, actor.user.id).await;
+    assert!(!removed.renewal_credentials);
+    assert_eq!(removed.renewal_rejected_at, None);
+    assert_eq!(removed.encrypted_credentials, None);
+}
+
+#[tokio::test]
+async fn verifying_rejected_stored_tokens_renews_them_once() {
+    use super::test_support::{ScriptedGateway, stale_ltoken, stoken_link};
+    let fixture = TestDatabase::new().await;
+    let actor = crate::dashboard::codes::test_support::ready_user(&fixture.db, "owner").await;
+    let key = key();
+    let link = stoken_link(&fixture.db, &key, actor.user.id, "42", "cookie_invalid").await;
+    let gateway = ScriptedGateway::default();
+    gateway.reject(&stale_ltoken("42"));
+    let store = CookieStore::for_test(fixture.db.clone(), key, gateway.clone());
+    store.verify(&actor).await.unwrap();
+    let after = row(&store, actor.user.id).await;
+    assert_eq!(after.auth_status, "verified");
+    assert_eq!(gateway.renewals.calls(), 1);
+    assert!(after.credential_version > link.credential_version);
+    let opened = store
+        .key
+        .open(
+            actor.user.id,
+            Some("42"),
+            after.sealed_credentials().unwrap(),
+        )
+        .unwrap();
+    assert!(opened.as_str().starts_with("ltoken_v2=v2_fresh-ltoken-1;"));
+    assert!(opened.has_renewal());
+
+    // Without a usable stoken the rejection is returned as before.
+    let fixture = TestDatabase::new().await;
+    let actor = crate::dashboard::codes::test_support::ready_user(&fixture.db, "owner").await;
+    let key = self::key();
+    stoken_link(&fixture.db, &key, actor.user.id, "42", "cookie_invalid").await;
+    let gateway = ScriptedGateway::default();
+    gateway.reject(&stale_ltoken("42"));
+    gateway
+        .renewals
+        .push(Err(attoshoyodashboard::hoyolab::Error::Upstream {
+            code: -100,
+        }));
+    let store = CookieStore::for_test(fixture.db.clone(), key, gateway.clone());
+    assert!(matches!(
+        store.verify(&actor).await,
+        Err(Error::Upstream(_))
+    ));
+    let after = row(&store, actor.user.id).await;
+    assert_eq!(after.auth_status, "cookie_invalid");
+    assert!(after.renewal_rejected_at.is_some());
+}

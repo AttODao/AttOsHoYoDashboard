@@ -11,7 +11,10 @@ use crate::dashboard::{
     config::Tuning,
     db::entities::{game_account, game_challenge_cache},
     error::{Error, Result},
-    hoyolab::gateway::{self, Gateway},
+    hoyolab::{
+        gateway::{self, Gateway},
+        renewal::{RenewalTarget, Trigger},
+    },
 };
 use attoshoyodashboard::{challenge::Challenge, hoyolab::RecordAccount};
 use chrono::{DateTime, Duration, Utc};
@@ -61,7 +64,7 @@ impl<G: Gateway> Games<G> {
         let who = Requester::Session(actor);
         let _operation = self.store.operations.acquire(actor.user.id).await;
         let now = Utc::now();
-        let (link, cookie) = self.store.ready_link(actor).await?;
+        let (link, mut cookie) = self.store.ready_link(actor).await?;
         let account = find_owned_game(&self.store.db, link.id, id)
             .await?
             .ok_or(Error::NotFound)?;
@@ -97,13 +100,24 @@ impl<G: Gateway> Games<G> {
         let mut first_error = None;
         let mut fetched_any = false;
         let mut cookie_invalid = false;
+        let record = &record;
         for &challenge in Challenge::for_game(game) {
-            match self
+            // A rejection renews the tokens once; the later modes use the fresh ones.
+            let fetched = self
                 .store
-                .gateway
-                .challenge(&cookie, challenge, &record)
-                .await
-            {
+                .renewing(
+                    RenewalTarget::of(&link),
+                    &mut cookie,
+                    Trigger::Read,
+                    |cookie| async move {
+                        self.store
+                            .gateway
+                            .challenge(&cookie, challenge, record)
+                            .await
+                    },
+                )
+                .await;
+            match fetched {
                 Ok(raw) => {
                     fetched_any = true;
                     modes.push(challenge_summary::summarize(

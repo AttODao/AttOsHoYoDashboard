@@ -16,7 +16,7 @@ use crate::app::display::{
     compact_datetime, counted, local_moment, relative_age, seconds_since, short_time,
 };
 use crate::app::preferences::{Preferences, use_preferences};
-use crate::app::state::{AppState, DASHBOARD_GAMES, Page, set_page};
+use crate::app::state::{AppState, DASHBOARD_GAMES, Page, request_hoyoverse_login, set_page};
 use crate::components::{Button, ButtonVariant};
 use crate::models::{BulkCandidate, BulkSummary, CodeCatalogue, CodeRedemption, CodeSetting};
 use dioxus::prelude::*;
@@ -103,6 +103,22 @@ fn CodesBody(
         .collect();
     let action_at = short_at(redemption.action_at.as_deref(), ui).unwrap_or_default();
     let cookie_body = cookie_notice_body(&redemption, ui);
+    // HoYoverse also refused the stored stoken: logging in again is the remedy.
+    let renewal_failed = redemption.remedy.as_deref() == Some("hoyoverse_login");
+    // Without an stoken, a HoYoverse login is offered for next time (the link state is read
+    // for it; until it arrives nothing is offered).
+    let offer_login = state
+        .read()
+        .hoyolab
+        .as_ref()
+        .is_some_and(|link| !link.renewal_credentials && !link.renewal_rejected);
+    // The link state is read again whenever a Cookie pause appears.
+    let cookie_paused = action.as_deref() == Some("cookie_invalid");
+    use_effect(use_reactive!(|cookie_paused| {
+        if cookie_paused {
+            spawn(async move { crate::app::data::load_hoyolab(state).await });
+        }
+    }));
     rsx! {
         if stopped {
             div { class: "notice with-icon", role: "status",
@@ -128,15 +144,43 @@ fn CodesBody(
             }
         }
         match action.as_deref() {
+            Some("cookie_invalid") if renewal_failed => rsx! {
+                div { class: "warning with-icon notice error", role: "alert", id: "codes-action",
+                    Glyph { icon: Icon::Failed }
+                    div { class: "notice-body",
+                        strong { {ui.text("codes.action_renewal_title")} }
+                        p { id: "codes-action-body", {ui.format("codes.action_renewal_body", &[("at", &action_at)])} }
+                    }
+                    div { class: "button-row",
+                        Button { id: "codes-relogin", r#type: "button", onclick: move |_| request_hoyoverse_login(state),
+                            Glyph { icon: Icon::Key }
+                            span { {ui.text("codes.relogin")} }
+                        }
+                        Button { variant: ButtonVariant::Secondary, r#type: "button", onclick: move |_| set_page(state, Page::Link),
+                            Glyph { icon: Icon::Link }
+                            span { {ui.text("codes.open_link_tab")} }
+                        }
+                    }
+                }
+            },
             Some("cookie_invalid") => rsx! {
                 div { class: "warning with-icon notice error", role: "alert", id: "codes-action",
                     Glyph { icon: Icon::Failed }
                     div { class: "notice-body",
                         strong { {ui.text("codes.action_cookie_title")} }
                         p { id: "codes-action-body", "{cookie_body}" }
+                        if offer_login {
+                            p { id: "codes-login-offer", {ui.text("codes.action_cookie_offer")} }
+                        }
                     }
                     div { class: "button-row",
-                        Button { r#type: "button", onclick: move |_| set_page(state, Page::Link),
+                        if offer_login {
+                            Button { id: "codes-login", r#type: "button", onclick: move |_| request_hoyoverse_login(state),
+                                Glyph { icon: Icon::Key }
+                                span { {ui.text("hoyoverse.login")} }
+                            }
+                        }
+                        Button { variant: if offer_login { ButtonVariant::Secondary } else { ButtonVariant::Primary }, r#type: "button", onclick: move |_| set_page(state, Page::Link),
                             Glyph { icon: Icon::Link }
                             span { {ui.text("codes.open_link_tab")} }
                         }
@@ -959,6 +1003,7 @@ mod tests {
     #[test]
     fn the_cookie_notice_says_a_fresh_cookie_was_refused_without_hoyolab_numbers() {
         let redemption = |after: bool, registered: Option<&str>| CodeRedemption {
+            remedy: None,
             available: true,
             redemption_credentials: true,
             action_required: Some("cookie_invalid".to_owned()),

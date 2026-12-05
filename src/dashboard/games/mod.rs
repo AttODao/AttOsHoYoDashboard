@@ -28,6 +28,9 @@ mod challenges_tests;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]
+#[path = "renewal_tests.rs"]
+mod renewal_tests;
+#[cfg(test)]
 #[path = "resource_history_tests.rs"]
 mod resource_history_tests;
 #[cfg(test)]

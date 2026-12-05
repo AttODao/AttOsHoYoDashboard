@@ -85,7 +85,7 @@ async fn compiled_assets_are_public_local_and_hardened() {
         if content_type == "text/html" {
             assert_eq!(
                 response.headers()[header::CONTENT_SECURITY_POLICY],
-                "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' https://upload-os-bbs.hoyolab.com https://act-upload.hoyolab.com https://act-webstatic.hoyoverse.com https://fastcdn.hoyoverse.com; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+                "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://static.geetest.com https://api-na.geetest.com https://gcaptcha4.captchami.com; style-src 'self' https://static.geetest.com; img-src 'self' https://upload-os-bbs.hoyolab.com https://act-upload.hoyolab.com https://act-webstatic.hoyoverse.com https://fastcdn.hoyoverse.com https://static.geetest.com; connect-src 'self' https://static.geetest.com; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
             );
         }
         assert!(

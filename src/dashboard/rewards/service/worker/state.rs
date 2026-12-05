@@ -8,6 +8,7 @@ use crate::dashboard::{
     hoyolab::{
         credentials::Credentials,
         gateway::{DailyState, Gateway},
+        renewal::RenewalTarget,
     },
 };
 use chrono::{DateTime, Duration, Utc};
@@ -122,11 +123,23 @@ impl<G: Gateway> Rewards<G> {
 }
 
 pub(super) struct PreparedAttempt {
+    pub(super) owner: Uuid,
     pub(super) run: reward_run::Model,
     pub(super) setting: reward_setting::Model,
     pub(super) attempt: reward_attempt::Model,
     pub(super) cookie: Credentials,
     pub(super) confirmation_only: bool,
+}
+
+impl PreparedAttempt {
+    /// The link binding this attempt runs with, for a token renewal after a rejection.
+    pub(super) fn renewal_target(&self) -> RenewalTarget {
+        RenewalTarget {
+            owner: self.owner,
+            link: self.setting.hoyolab_account_id,
+            credential_version: self.run.credential_version,
+        }
+    }
 }
 
 pub(super) struct Finish {

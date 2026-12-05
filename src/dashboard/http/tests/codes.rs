@@ -311,8 +311,18 @@ async fn administrators_stop_the_feature_and_set_the_interval() {
         "ahd_codes_fetches_total{game=\"starrail\",outcome=\"invalid_payload\"} 0",
         "ahd_codes_rejected_rows_total{game=\"starrail\"} 0",
         "ahd_codes_announcements_total 0",
+        "ahd_hoyolab_renewal_links 0",
     ] {
         assert!(text.lines().any(|candidate| candidate == line), "{line}");
+    }
+    // Every token-renewal series is reported from the start.
+    for trigger in ["redemption", "read", "checkin"] {
+        for outcome in ["renewed", "stoken_rejected", "failed"] {
+            let line = format!(
+                "ahd_hoyolab_token_renewals_total{{trigger=\"{trigger}\",outcome=\"{outcome}\"}} 0"
+            );
+            assert!(text.lines().any(|candidate| candidate == line), "{line}");
+        }
     }
 }
 
@@ -334,8 +344,8 @@ async fn redemption_requests_need_a_session_redemption_credentials_and_respect_b
         body(response).await,
         json!({"available": true, "redemption_credentials": false, "action_required": null,
                "action_at": null, "action_retcode": null, "cookie_verified_at": null,
-               "action_after_cookie_update": false, "running": false, "pending": 0,
-               "bulk": []})
+               "action_after_cookie_update": false, "remedy": null, "running": false,
+               "pending": 0, "bulk": []})
     );
     // A link whose Cookie lacks cookie_token_v2 can neither enter codes nor take `auto`.
     let plain = link(&app.accounts.db, admin.user.id, "100000001", "verified").await;
@@ -770,24 +780,35 @@ async fn listed_codes_are_queued_for_uids_outside_auto_only_over_the_session_and
             .iter()
             .any(|row| row["game_account_id"] == json!(notify) && row["mode"] == "notify")
     );
-    let history = body(
-        call(
-            &app,
-            request("GET", "/api/v1/code-history", Some(&session), None),
+    // The accepted request started a run in the background: a row read while the stand-in
+    // answers is briefly `sending`, so wait until that run has let go of every row.
+    let mut waiting = Vec::new();
+    for _ in 0..200 {
+        let history = body(
+            call(
+                &app,
+                request("GET", "/api/v1/code-history", Some(&session), None),
+            )
+            .await,
         )
-        .await,
-    )
-    .await;
-    let waiting: Vec<&Value> = history
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|row| row["game_account_id"] == json!(notify))
-        .collect();
+        .await;
+        waiting = history
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["game_account_id"] == json!(notify))
+            .map(|row| row["state"].as_str().unwrap().to_owned())
+            .collect();
+        if !waiting.iter().any(|state| state == "sending") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert_eq!(waiting.len(), 2);
     assert!(
         waiting
             .iter()
-            .all(|row| row["state"] == "pending" || row["state"] == "redeemed")
+            .all(|state| state == "pending" || state == "redeemed"),
+        "{waiting:?}"
     );
 }

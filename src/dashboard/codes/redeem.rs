@@ -16,6 +16,7 @@ use crate::dashboard::{
     error::{Error, Result},
     hoyolab::{
         gateway::{self, Gateway, LiveGateway, LiveRedeemGateway, RedeemGateway},
+        renewal::{RenewalTarget, Trigger},
         store::CookieStore,
     },
     notifications::{channel::Notifications, code_notices::RedeemedCode},
@@ -321,8 +322,16 @@ impl<R: RedeemGateway, G: Gateway> Redeemer<R, G> {
         let mut redeemed = Vec::new();
         // UIDs HoYoLAB did not find on the Cookie's account in this pass.
         let mut not_found = BTreeSet::new();
+        // At most one token renewal per pass: a second rejection pauses as before.
+        let mut renewal_tried = false;
+        // The single resend after a renewal is not held back by `max_posts`, so it is sent
+        // in this pass and never renewed for again in a later one.
+        let mut resend: Option<(Uuid, String)> = None;
         while let Some((item, retried)) = queue.pop_front() {
-            if run.posts >= self.tuning.max_posts {
+            let is_resend = resend
+                .take()
+                .is_some_and(|(account, code)| account == item.game_account && code == item.code);
+            if run.posts >= self.tuning.max_posts && !is_resend {
                 break;
             }
             if not_found.contains(&item.game_account) {
@@ -349,15 +358,51 @@ impl<R: RedeemGateway, G: Gateway> Redeemer<R, G> {
             run.posts += 1;
             let outcome = Outcome::of(&answer);
             let retcode = answer.as_ref().ok().map(|answer| answer.retcode);
+            let answered = Answered {
+                link: plan.link,
+                game_account: item.game_account,
+                game_kind: &item.game_kind,
+                code: &item.code,
+            };
+            // A rejected token means the code was not processed: renew the tokens from the
+            // stored stoken once, put the row back to `pending` and resend it once through
+            // the normal admission (which records `sending` again).
+            if outcome == Outcome::CookieInvalid && !renewal_tried {
+                renewal_tried = true;
+                let target = RenewalTarget {
+                    owner,
+                    link: plan.link,
+                    credential_version: plan.credential_version,
+                };
+                if self
+                    .store
+                    .renew(target, &cookie, Trigger::Redemption)
+                    .await
+                    .is_some()
+                {
+                    let released =
+                        ledger::release(&self.store.db, &answered, retcode, Utc::now()).await?;
+                    drop(operation);
+                    self.stats.count(&item.game_kind, outcome, retcode);
+                    tracing::info!(
+                        game = %item.game_kind,
+                        source = item.source,
+                        outcome = outcome.label(),
+                        retcode = retcode.map_or_else(|| "none".to_owned(), |code| code.to_string()),
+                        "redemption code answered; resending once with renewed tokens"
+                    );
+                    // A row recovered as `unknown` meanwhile is never resent.
+                    if released {
+                        resend = Some((item.game_account, item.code.clone()));
+                        queue.push_front((item, retried));
+                    }
+                    continue;
+                }
+            }
             // A failure here leaves the row `sending`: it becomes `unknown`, never resent.
             ledger::record(
                 &self.store.db,
-                &Answered {
-                    link: plan.link,
-                    game_account: item.game_account,
-                    game_kind: &item.game_kind,
-                    code: &item.code,
-                },
+                &answered,
                 outcome,
                 retcode,
                 Utc::now(),
@@ -465,3 +510,7 @@ impl<R: RedeemGateway, G: Gateway> RedemptionRuns for Redeemer<R, G> {
 #[cfg(test)]
 #[path = "redeem_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "redeem_renewal_tests.rs"]
+mod renewal_tests;

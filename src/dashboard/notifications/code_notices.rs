@@ -2,7 +2,8 @@
 //! run), the summary of codes redeemed for the user (one per user and redemption run) and
 //! the notice that redemption waits for the user's action.
 use super::{Notice, channel::Notifications, messages::word};
-use crate::dashboard::error::Result;
+use crate::dashboard::{db::entities::hoyolab_account, error::Result, hoyolab::renewal::Remedy};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use uuid::Uuid;
 
 /// Codes listed in one notice; the rest are counted ("and N more").
@@ -45,7 +46,8 @@ impl Notifications {
     }
 
     /// Tells the user that redemption stopped until they act: `action` is
-    /// `cookie_invalid` or `captcha_required`.
+    /// `cookie_invalid` or `captcha_required`. A Cookie the stored stoken could not renew
+    /// (HoYoverse refused it) asks for a new HoYoverse login instead.
     pub(in crate::dashboard) async fn redemption_action(
         &self,
         user: Uuid,
@@ -53,6 +55,17 @@ impl Notifications {
         action: &str,
     ) -> Result<bool> {
         let (channel, _) = self.personal_channel(user).await?;
+        let stoken_refused = action == "cookie_invalid"
+            && hoyolab_account::Entity::find()
+                .filter(hoyolab_account::Column::OwnerUserId.eq(user))
+                .one(&self.db)
+                .await?
+                .is_some_and(|link| Remedy::of(&link) == Some(Remedy::HoyoverseLogin));
+        let action = if stoken_refused {
+            "login_required"
+        } else {
+            action
+        };
         let notice = action_notice(key, action, &channel.language);
         self.deliver(Some(user), &channel, &notice).await
     }
@@ -117,6 +130,7 @@ pub(super) fn redeemed_summary(key: &str, codes: &[RedeemedCode], language: &str
 pub(super) fn action_notice(key: &str, action: &str, language: &str) -> Notice {
     let reason = match action {
         "captcha_required" => "code_action_captcha_required",
+        "login_required" => "code_action_login_required",
         _ => "code_action_cookie_invalid",
     };
     Notice::new("code_action_required", key).with("reason", word(reason, language))
@@ -233,6 +247,7 @@ mod tests {
                 "Register the Cookie again",
             ),
             ("captcha_required", "CAPTCHA", "Redeem now"),
+            ("login_required", "stoken", "Log in to HoYoverse again"),
         ] {
             let notice = action_notice("code_action:1", action, "ja");
             assert_eq!(notice.kind, "code_action_required");

@@ -17,6 +17,7 @@ use crate::dashboard::{
     },
     db::entities::{game_account, hoyolab_account, redemption_ledger},
     error::{Error, Result},
+    hoyolab::renewal::Remedy,
 };
 use chrono::{DateTime, Utc};
 use sea_orm::{
@@ -106,6 +107,9 @@ pub(in crate::dashboard) struct RedemptionView {
     cookie_verified_at: Option<DateTime<Utc>>,
     /// The pause came within `FRESH_COOKIE` of verifying the current Cookie.
     action_after_cookie_update: bool,
+    /// What resumes redemption after a Cookie answer: `hoyoverse_login` when HoYoverse
+    /// also refused the stored stoken, `cookie` otherwise; null for other pauses.
+    remedy: Option<&'static str>,
     /// A run for this owner is going on.
     running: bool,
     /// Codes waiting to be sent for the owner's UIDs, including those held for a UID
@@ -240,6 +244,11 @@ pub(in crate::dashboard) async fn view(
         action_retcode,
         cookie_verified_at,
         action_after_cookie_update: after_cookie_update(action_at, cookie_verified_at),
+        remedy: link
+            .as_ref()
+            .filter(|row| row.redemption_action.as_deref() == Some("cookie_invalid"))
+            .and_then(Remedy::of)
+            .map(Remedy::label),
         running,
         pending,
         bulk: candidates,
@@ -339,6 +348,13 @@ pub(in crate::dashboard) async fn enter_code(
     }
     tx.commit().await?;
     Ok(entered)
+}
+
+/// Whether the owner has codes a run would send now (an `auto` UID or waiting rows on a
+/// ready link, `plan::owners`): after new credentials, a run is started only then. The
+/// caller starts it.
+pub(in crate::dashboard) async fn run_due(db: &DatabaseConnection, owner: Uuid) -> Result<bool> {
+    Ok(super::plan::owners(db).await?.contains(&owner))
 }
 
 /// The explicit retry: ends a pause for the owner's action and makes the codes it stopped

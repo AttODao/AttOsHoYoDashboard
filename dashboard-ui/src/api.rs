@@ -29,6 +29,11 @@ impl ApiError {
         self.status == Some(404)
     }
 
+    /// The request contradicts the server's current state (409).
+    pub fn is_conflict(&self) -> bool {
+        self.status == Some(409)
+    }
+
     pub fn message_key(&self) -> &'static str {
         self.message_key
     }
@@ -103,6 +108,55 @@ pub async fn json<T: DeserializeOwned>(method: &str, path: &str, body: Option<Va
     request_json(method, path, body).await
 }
 
+/// A failed request whose answer the endpoint types: `Typed` carries the parsed error body,
+/// `Api` every other failure (network, session, gate, an unreadable body).
+#[derive(Debug)]
+#[cfg_attr(not(any(target_arch = "wasm32", feature = "mobile")), allow(dead_code))]
+pub enum Refusal<E> {
+    Typed(E),
+    Api(ApiError),
+}
+
+/// Like `json`, but a refusal with one of `statuses` whose body parses as `E` comes back
+/// typed. Session and gate refusals (401, 403) always stay `ApiError`, so the usual sign-out
+/// handling applies.
+/// `E` should name only the fields the screen needs: anything else in the body is dropped.
+pub async fn json_or_refusal<T: DeserializeOwned, E: DeserializeOwned>(
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    statuses: &[u16],
+) -> std::result::Result<T, Refusal<E>> {
+    #[cfg(not(any(target_arch = "wasm32", feature = "mobile")))]
+    {
+        let _ = (method, path, body, statuses);
+        Err(Refusal::Api(ApiError::browser_only()))
+    }
+    #[cfg(any(target_arch = "wasm32", feature = "mobile"))]
+    {
+        let url = api_path(path).map_err(Refusal::Api)?;
+        let response = fetch(method, &url, body).await.map_err(Refusal::Api)?;
+        let status = response.status();
+        if (200..300).contains(&status) {
+            return read_json(response).await.map_err(Refusal::Api);
+        }
+        let text = error_text(response).await;
+        match typed_refusal(status, &text, statuses) {
+            Some(typed) => Err(Refusal::Typed(typed)),
+            None => Err(Refusal::Api(error_from_text(status, &text))),
+        }
+    }
+}
+
+/// The typed body of a refusal, unless it is a session or gate refusal.
+#[cfg(any(target_arch = "wasm32", feature = "mobile", test))]
+fn typed_refusal<E: DeserializeOwned>(status: u16, text: &str, statuses: &[u16]) -> Option<E> {
+    if matches!(status, 401 | 403) || !statuses.contains(&status) {
+        return None;
+    }
+    serde_json::from_str(text).ok()
+}
+
 pub async fn openapi() -> Result<Value> {
     request_json_at("GET", OPENAPI_PATH, None, false).await
 }
@@ -163,31 +217,36 @@ async fn request_json_at<T: DeserializeOwned>(
         if !(200..300).contains(&status) {
             return Err(error_from_response(response).await);
         }
-        let text = response.text().await.map_err(|_| {
-            ApiError::internal(
-                "network_error",
-                "messages.the_server_response_could_not_be_read",
-            )
-        })?;
-        if text.is_empty() {
-            return Err(ApiError::internal(
-                "decode_error",
-                "messages.the_server_returned_no_json_data",
-            ));
-        }
-        if text.len() > JSON_LIMIT {
-            return Err(ApiError::internal(
-                "response_too_large",
-                "messages.the_server_response_was_too_large",
-            ));
-        }
-        serde_json::from_str(&text).map_err(|_| {
-            ApiError::internal(
-                "decode_error",
-                "messages.the_server_returned_unreadable_json",
-            )
-        })
+        read_json(response).await
     }
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "mobile"))]
+async fn read_json<T: DeserializeOwned>(response: Response) -> Result<T> {
+    let text = response.text().await.map_err(|_| {
+        ApiError::internal(
+            "network_error",
+            "messages.the_server_response_could_not_be_read",
+        )
+    })?;
+    if text.is_empty() {
+        return Err(ApiError::internal(
+            "decode_error",
+            "messages.the_server_returned_no_json_data",
+        ));
+    }
+    if text.len() > JSON_LIMIT {
+        return Err(ApiError::internal(
+            "response_too_large",
+            "messages.the_server_response_was_too_large",
+        ));
+    }
+    serde_json::from_str(&text).map_err(|_| {
+        ApiError::internal(
+            "decode_error",
+            "messages.the_server_returned_unreadable_json",
+        )
+    })
 }
 
 #[cfg(any(target_arch = "wasm32", feature = "mobile", test))]
@@ -301,12 +360,23 @@ async fn fetch(method: &str, url: &str, body: Option<Value>) -> Result<Response>
 #[cfg(any(target_arch = "wasm32", feature = "mobile"))]
 async fn error_from_response(response: Response) -> ApiError {
     let status = response.status();
-    let text = match response.text().await {
+    let text = error_text(response).await;
+    error_from_text(status, &text)
+}
+
+/// A refusal's body, dropped when it is too large to be an error object.
+#[cfg(any(target_arch = "wasm32", feature = "mobile"))]
+async fn error_text(response: Response) -> String {
+    match response.text().await {
         Ok(text) if text.len() <= ERROR_LIMIT => text,
         Ok(_) => String::new(),
         Err(_) => String::new(),
-    };
-    let code = serde_json::from_str::<Value>(&text)
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "mobile", test))]
+fn error_from_text(status: u16, text: &str) -> ApiError {
+    let code = serde_json::from_str::<Value>(text)
         .ok()
         .and_then(|value| {
             value
@@ -344,6 +414,31 @@ mod tests {
         assert!(api_path("me").is_err());
         assert_eq!(public_path("/openapi.json").unwrap(), "/openapi.json");
         assert!(public_path("/api/v1/me").is_err());
+    }
+
+    #[test]
+    fn typed_refusals_never_take_over_session_or_gate_answers() {
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        struct Typed {
+            error: String,
+        }
+        let body = r#"{"error":"wrong_credentials","message":"static"}"#;
+        let statuses = &[401, 403, 422, 502];
+        assert_eq!(
+            typed_refusal::<Typed>(422, body, statuses),
+            Some(Typed {
+                error: "wrong_credentials".to_owned()
+            })
+        );
+        assert_eq!(typed_refusal::<Typed>(401, body, statuses), None);
+        assert_eq!(typed_refusal::<Typed>(403, body, statuses), None);
+        assert_eq!(typed_refusal::<Typed>(502, "not json", statuses), None);
+        // A status the endpoint does not type keeps the usual handling.
+        assert_eq!(typed_refusal::<Typed>(503, body, statuses), None);
+        // An untyped answer keeps the usual static message.
+        let error = error_from_text(409, r#"{"error":"conflict"}"#);
+        assert_eq!(error.code, "conflict");
+        assert_eq!(error_from_text(502, "").code, "http_error");
     }
 
     #[test]

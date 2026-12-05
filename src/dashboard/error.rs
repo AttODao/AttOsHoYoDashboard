@@ -18,6 +18,9 @@ pub(crate) enum Error {
     NotFound,
     #[error("username already exists")]
     Conflict,
+    /// The request contradicts stored state (the message says which part).
+    #[error("{0}")]
+    Mismatch(&'static str),
     #[error("too many login attempts; try again later")]
     RateLimited,
     #[error("too many requests; try again later")]

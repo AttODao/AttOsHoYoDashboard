@@ -351,3 +351,211 @@ fn token_shaped_values_reach_the_redemption_header_byte_for_byte() {
         );
     }
 }
+
+const STOKEN: &str = "v2_fake-stoken.ABC==";
+
+#[test]
+fn submissions_keep_an_stoken_of_the_same_account_with_its_mid() {
+    let raw = format!(
+        "ltoken_v2={V2_TOKEN}; ltuid_v2=42; ltmid_v2={MID}; cookie_token_v2={COOKIE_TOKEN}; account_id_v2=42; stoken={STOKEN}; stuid=42; mid={MID}"
+    );
+    let credentials = Credentials::parse_submitted(&raw).expect("v2 bundle with stoken");
+    // Reads and redemption never send the stoken.
+    assert_eq!(
+        credentials.as_str(),
+        format!("ltoken_v2={V2_TOKEN}; ltuid_v2=42; ltmid_v2={MID}")
+    );
+    assert!(!credentials.redemption().unwrap().contains("stoken"));
+    assert!(credentials.has_renewal());
+    let renewal = credentials.renewal_credentials().unwrap();
+    assert_eq!(
+        (renewal.stoken, renewal.mid, renewal.account_id),
+        (STOKEN, MID, "42")
+    );
+    // The sealed text parses back to the same credentials (what `open` relies on).
+    let reopened = Credentials::parse(&credentials.sealed_text()).unwrap();
+    assert_eq!(reopened.sealed_text(), credentials.sealed_text());
+    assert!(reopened.has_renewal());
+
+    // `mid` may be absent: the ltoken pair's MID stands in.
+    let without_mid = Credentials::parse_submitted(&format!(
+        "ltoken_v2={V2_TOKEN}; ltuid_v2=42; ltmid_v2={MID}; stoken={STOKEN}"
+    ))
+    .unwrap();
+    assert_eq!(without_mid.renewal_credentials().unwrap().mid, MID);
+    assert_eq!(without_mid.redemption(), None);
+    // `stoken_v2` is no source's name: ignored like any unrelated cookie.
+    let unrelated = Credentials::parse_submitted(&format!(
+        "ltoken_v2={V2_TOKEN}; ltuid_v2=42; ltmid_v2={MID}; stoken_v2={STOKEN}"
+    ))
+    .unwrap();
+    assert!(!unrelated.has_renewal());
+    assert_eq!(unrelated.sealed_text(), unrelated.as_str());
+    // Dropping the stoken keeps the rest.
+    let dropped = credentials.without_renewal();
+    assert!(!dropped.has_renewal());
+    assert!(dropped.same_tokens(&credentials));
+    assert_eq!(dropped.redemption(), credentials.redemption());
+}
+
+#[test]
+fn an_stoken_of_another_account_or_without_a_usable_mid_is_refused() {
+    for raw in [
+        // The stoken names another HoYoLAB account than the ltoken pair.
+        format!("ltoken_v2={V2_TOKEN}; ltuid_v2=42; ltmid_v2={MID}; stoken={STOKEN}; stuid=43"),
+        format!(
+            "ltoken_v2={V2_TOKEN}; ltuid_v2=42; ltmid_v2={MID}; stoken={STOKEN}; account_id_v2=43"
+        ),
+        // Another account's MID.
+        format!(
+            "ltoken_v2={V2_TOKEN}; ltuid_v2=42; ltmid_v2={MID}; stoken={STOKEN}; mid=other_mid"
+        ),
+        // Not a v2 stoken, malformed, a placeholder or repeated.
+        format!("ltoken_v2={V2_TOKEN}; ltuid_v2=42; ltmid_v2={MID}; stoken=v1-stoken"),
+        format!("ltoken_v2={V2_TOKEN}; ltuid_v2=42; ltmid_v2={MID}; stoken=v2_bad\\token"),
+        format!("ltoken_v2={V2_TOKEN}; ltuid_v2=42; ltmid_v2={MID}; stoken=v2_..."),
+        format!("ltoken_v2={V2_TOKEN}; ltuid_v2=42; ltmid_v2={MID}; stoken={STOKEN}; stoken=v2_x"),
+        format!("ltoken_v2={V2_TOKEN}; ltuid_v2=42; ltmid_v2={MID}; stoken={STOKEN}; stuid=x"),
+    ] {
+        assert!(
+            matches!(Credentials::parse_submitted(&raw), Err(Error::Invalid(_))),
+            "{raw:?} should be rejected"
+        );
+        assert!(
+            matches!(Credentials::parse(&raw), Err(Error::Invalid(_))),
+            "{raw:?} should be rejected when stored too"
+        );
+    }
+    // A stored Cookie without any MID cannot keep an stoken.
+    assert!(matches!(
+        Credentials::parse(&format!(
+            "ltoken_v2={V2_TOKEN}; ltuid_v2=42; stoken={STOKEN}"
+        )),
+        Err(Error::Invalid(_))
+    ));
+    // Errors never echo the value.
+    let error = Credentials::parse_submitted(&format!(
+        "ltoken_v2={V2_TOKEN}; ltuid_v2=42; ltmid_v2={MID}; stoken={STOKEN}; stuid=43"
+    ))
+    .err()
+    .unwrap();
+    assert!(!format!("{error:?} {error}").contains("fake-stoken"));
+}
+
+#[test]
+fn renewed_credentials_replace_both_tokens_and_keep_the_account_and_stoken() {
+    let credentials = Credentials::parse_submitted(&format!(
+        "ltoken_v2={V2_TOKEN}; ltuid_v2=42; ltmid_v2={MID}; stoken={STOKEN}"
+    ))
+    .unwrap();
+    let renewed = credentials
+        .renewed(&RenewedTokens {
+            ltoken_v2: "v2_fresh-ltoken".into(),
+            cookie_token_v2: "fresh-cookie-token".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        renewed.as_str(),
+        format!("ltoken_v2=v2_fresh-ltoken; ltuid_v2=42; ltmid_v2={MID}")
+    );
+    assert_eq!(
+        renewed.redemption(),
+        Some(
+            format!("cookie_token_v2=fresh-cookie-token; account_id_v2=42; account_mid_v2={MID}")
+                .as_str()
+        )
+    );
+    assert_eq!(renewed.claimed_uid(), "42");
+    assert!(renewed.has_renewal());
+    assert!(!renewed.same_tokens(&credentials));
+    let reopened = Credentials::parse(&renewed.sealed_text()).unwrap();
+    assert_eq!(reopened.sealed_text(), renewed.sealed_text());
+    // Unusable upstream values are refused, and only credentials with an stoken renew.
+    for (ltoken, cookie_token) in [("bad;token", "ok"), ("ok", "bad token"), ("", "ok")] {
+        assert!(
+            credentials
+                .renewed(&RenewedTokens {
+                    ltoken_v2: ltoken.into(),
+                    cookie_token_v2: cookie_token.into(),
+                })
+                .is_err()
+        );
+    }
+    assert!(
+        credentials
+            .without_renewal()
+            .renewed(&RenewedTokens {
+                ltoken_v2: "v2_fresh".into(),
+                cookie_token_v2: "fresh".into(),
+            })
+            .is_err()
+    );
+}
+
+#[test]
+fn login_credentials_carry_the_minted_tokens_the_stoken_and_the_login_account() {
+    let login = LoginTokens {
+        stoken: STOKEN.into(),
+        aid: "42".into(),
+        mid: MID.into(),
+    };
+    let tokens = RenewedTokens {
+        ltoken_v2: "v2_minted-ltoken".into(),
+        cookie_token_v2: "minted-cookie-token".into(),
+    };
+    let credentials = Credentials::from_login(&login, &tokens).unwrap();
+    assert_eq!(
+        credentials.as_str(),
+        format!("ltoken_v2=v2_minted-ltoken; ltuid_v2=42; ltmid_v2={MID}")
+    );
+    assert_eq!(
+        credentials.redemption(),
+        Some(
+            format!("cookie_token_v2=minted-cookie-token; account_id_v2=42; account_mid_v2={MID}")
+                .as_str()
+        )
+    );
+    assert_eq!(credentials.claimed_uid(), "42");
+    let renewal = credentials.renewal_credentials().unwrap();
+    assert_eq!(
+        (renewal.stoken, renewal.mid, renewal.account_id),
+        (STOKEN, MID, "42")
+    );
+    // Sealed and opened again, it is the same Cookie a paste with these values gives.
+    let reopened = Credentials::parse(&credentials.sealed_text()).unwrap();
+    assert_eq!(reopened.sealed_text(), credentials.sealed_text());
+    // Unusable answers are refused without echoing them.
+    for (stoken, aid, mid) in [
+        ("v1_fake-stoken", "42", MID),
+        ("fake-stoken", "42", MID),
+        (STOKEN, "4a", MID),
+        (STOKEN, "", MID),
+        (STOKEN, "42", "bad;mid"),
+        ("v2_bad stoken", "42", MID),
+    ] {
+        let error = Credentials::from_login(
+            &LoginTokens {
+                stoken: stoken.into(),
+                aid: aid.into(),
+                mid: mid.into(),
+            },
+            &tokens,
+        )
+        .err()
+        .unwrap();
+        assert!(
+            !format!("{error:?} {error}").contains("fake-stoken"),
+            "{stoken}"
+        );
+    }
+    assert!(
+        Credentials::from_login(
+            &login,
+            &RenewedTokens {
+                ltoken_v2: "bad;token".into(),
+                cookie_token_v2: "ok".into(),
+            },
+        )
+        .is_err()
+    );
+}
