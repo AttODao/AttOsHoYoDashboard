@@ -1229,7 +1229,9 @@ try{
  // HoYoLAB's numbers stay in the server log and metrics: no row shows one (text, tooltip or
  // accessible name), and removing it leaves no empty separator.
  const retcodes=['-2003','-1071','-1073','-3101'];
- const numberFree=locator=>locator.evaluateAll((elements,codes)=>elements.flatMap(element=>[element,...element.querySelectorAll('*')]).flatMap(node=>[node.textContent,...[...node.attributes].map(attribute=>attribute.value)]).filter(value=>/-\d{3,}/.test(value)||codes.some(code=>value.includes(code))),retcodes);
+ // Class names are not shown and carry build hashes (dx-button-149e8bc4), so only text and other
+ // attributes are searched for HoYoLAB's numbers.
+ const numberFree=locator=>locator.evaluateAll((elements,codes)=>elements.flatMap(element=>[element,...element.querySelectorAll('*')]).flatMap(node=>[node.textContent,...[...node.attributes].filter(attribute=>attribute.name!=='class').map(attribute=>attribute.value)]).filter(value=>/-\d{3,}/.test(value)||codes.some(code=>value.includes(code))),retcodes);
  const separatorsClean=()=>page.locator('.codes-history .run-state').evaluateAll(lines=>lines.map(line=>line.textContent.replace(/\s+/g,' ').trim()).filter(text=>/·\s*·|·$|^·/.test(text)));
  assert.equal(await page.locator('.codes-history .retcode').count(),0);
  assert.deepEqual(await numberFree(historyRows),[],'no row shows HoYoLAB\'s number');
