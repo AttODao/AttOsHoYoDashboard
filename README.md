@@ -215,7 +215,7 @@ web版からの変更点（除外した機能とその方法、画面ごとの�
 | `dashboard-ui/src/app/hoyoverse_login.rs` | AHDからのHoYoverseログインの画面側：`/me/hoyolab/login*` の応答と型付きの誤りの読み取り、画面の手順（ログイン情報・確認・メールのコード・完了・止まった）と問題の決め方、進行表示（HoYoverseが求めた手順だけ）、要求（`state.busy` を持たない）。パスワードは開始の要求に一度渡すだけで持たない。テストあり |
 | `dashboard-ui/src/app/captcha.rs` | HoYoverseログインのCAPTCHAの手順のGeetestの部品：web版は同じOriginの `assets/hoyoverse-captcha.js` を読み込んで `ahd-captcha` イベントを `browser::listen` で受け、アプリは同じファイルを `mobile::dom::Captcha` で評価する。部品の結果だけをRustへ渡し、AHDは解かない |
 | `dashboard-ui/src/app/codes.rs` | 交換コード：設定タブの読み込み（引き換えの状態・コードの一覧・UIDごとのモード・履歴をまとめて反映）と操作（モードの保存・コードの入力・今すぐ引き換え）、管理者の設定の読み込みと保存、ダッシュボードのヒントの読み込み、共通の規則（履歴の行、ゲームごとの要約のチップの数え方、ヒント、入力したコードの検査、報酬の文）。テストあり |
-| `dashboard-ui/src/pages/hoyolab.rs` | 設定 › HoYoLAB連携（`/settings/link`）と初期設定のCookieの手順：手順の注記、状態の値（Cookieの自動更新とその最終日時を含む）、自動更新の区画、Cookieを貼り付けて登録（自動更新が使える間は畳み、「UIDを同期」は外に出す）、Cookie削除（`stoken` があれば確認文を替える） |
+| `dashboard-ui/src/pages/hoyolab.rs` | 設定 › HoYoLAB連携（`/settings/link`）と初期設定のCookieの手順：連携の状態（手順の注記、状態の値〔Cookieの自動更新とその最終日時を含む〕、本人確認の後の「UIDを同期」、Cookie削除〔`stoken` があれば確認文を替える〕）、自動更新の区画、Cookieを貼り付けて登録（手順は畳む。自動更新が使える間は区画ごと畳む）。設定タブでは各部分を設定の格子のカードにし、初期設定では1列に並べる |
 | `dashboard-ui/src/pages/hoyoverse_login.rs` | HoYoLAB連携の「Cookieの自動更新（HoYoverseログイン）」の区画（承認済みモックの案A）：自動更新の状態と「HoYoverseにログイン」「自動更新をやめる」、ログインの手順をダイアログにせず区画の中で進める（進行表示、ログイン情報、Geetestの確認、メールのコード、完了、誤り）、詳細の `stoken` 貼り付け |
 | `dashboard-ui/src/pages/codes.rs` | 設定 › 交換コード（`/settings/codes`）：管理者の停止・Cookieの再登録・要対応の通知、コードの一覧の取得状況と右端の(?)（取得元とモードの説明）、ゲームごとのカード（要約のチップ、UIDごとのモードと最後の結果）、コードの入力と今すぐ引き換え、ゲームで絞れる履歴（既定で閉じた`Fold`の見出しの行に件数。コード・報酬・結果の記号と語・時刻・通知のみのコードの公式サイトへのリンク、20件ずつ表示） |
 | `dashboard-ui/src/pages/admin_codes.rs` | 管理画面の交換コード（web版だけ）：全体の停止スイッチ、取得間隔（1/2/3/6/12/24時間）、取得元の状態と件数、`auto` と要対応の利用者数 |
