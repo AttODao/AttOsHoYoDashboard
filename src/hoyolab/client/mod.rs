@@ -1,4 +1,5 @@
 mod identity;
+pub mod login;
 pub mod redemption;
 pub mod renewal;
 
@@ -276,10 +277,19 @@ async fn send(request: reqwest::RequestBuilder) -> Result<Box<RawValue>> {
 
 /// Sends the request and reads a 2xx body of at most `MAX_RESPONSE` bytes.
 async fn read_body(request: reqwest::RequestBuilder) -> Result<Vec<u8>> {
+    Ok(read_response(request).await?.1)
+}
+
+/// `read_body` plus the response headers (the HoYoverse login answers CAPTCHA and email
+/// challenges in headers).
+async fn read_response(
+    request: reqwest::RequestBuilder,
+) -> Result<(reqwest::header::HeaderMap, Vec<u8>)> {
     let mut response = request.send().await.map_err(|_| Error::Network)?;
     if !response.status().is_success() {
         return Err(Error::Http(response.status().as_u16()));
     }
+    let headers = response.headers().clone();
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| Error::ResponseRead)? {
         if chunk.len() > MAX_RESPONSE - body.len() {
@@ -287,7 +297,7 @@ async fn read_body(request: reqwest::RequestBuilder) -> Result<Vec<u8>> {
         }
         body.extend_from_slice(&chunk);
     }
-    Ok(body)
+    Ok((headers, body))
 }
 
 fn decode_response(body: &[u8]) -> Result<Box<RawValue>> {
