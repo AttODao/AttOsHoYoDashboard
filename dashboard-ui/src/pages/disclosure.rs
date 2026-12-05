@@ -58,9 +58,10 @@ pub(super) fn Fold(
 
 /// The (?) help next to an item's label: a round button (44px target) that opens a short
 /// explanation right below it, a toggletip. A second press, Escape, or a press anywhere
-/// else closes it; the text is announced when it opens (it is inserted into a live
-/// region). Not a `title` tooltip, which touch screens cannot reach. `id` must be unique on
-/// the page; `label` is the item's visible label and names the button (`common.help`).
+/// else closes it, and so does Back in the app; the text is announced when it opens (it is
+/// inserted into a live region). Not a `title` tooltip, which touch screens cannot reach.
+/// `id` must be unique on the page; `label` is the item's visible label and names the
+/// button (`common.help`).
 /// Keep the text to what the feature does in one or two short sentences, or short numbered
 /// steps for a procedure the user must follow.
 #[component]
@@ -75,6 +76,8 @@ pub(super) fn HelpTip(id: String, label: &'static str, children: Element) -> Ele
         let wrapper = id.clone();
         use_hook(move || close_on_outside_press(open, wrapper))
     };
+    #[cfg(feature = "mobile")]
+    use_back_closes_tip(open);
     let shown = tip_id.clone();
     use_effect(move || {
         if open() {
@@ -107,6 +110,31 @@ pub(super) fn HelpTip(id: String, label: &'static str, children: Element) -> Ele
             }
         }
     }
+}
+
+/// In the app, Back closes an open `HelpTip` first, as Escape does, instead of leaving the
+/// screen: the open tip registers with the Back stack like a dialog.
+#[cfg(feature = "mobile")]
+fn use_back_closes_tip(mut open: Signal<bool>) {
+    use std::{cell::Cell, rc::Rc};
+    let entry = use_hook(|| Rc::new(Cell::new(None::<u64>)));
+    let registered = Rc::clone(&entry);
+    use_effect(move || match (open(), registered.get()) {
+        (true, None) => registered.set(Some(crate::mobile::back::register(
+            true,
+            EventHandler::new(move |_| open.set(false)),
+        ))),
+        (false, Some(key)) => {
+            crate::mobile::back::unregister(key);
+            registered.set(None);
+        }
+        _ => {}
+    });
+    use_drop(move || {
+        if let Some(key) = entry.take() {
+            crate::mobile::back::unregister(key);
+        }
+    });
 }
 
 /// Closes an open `HelpTip` when the pointer goes down outside it (the browser build; the
