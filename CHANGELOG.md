@@ -4,6 +4,41 @@
 
 1.8.0 まではアプリとwebで共通の版でした。以後はアプリ（タグ `vX.Y.Z`）とweb（タグ `web-vX.Y.Z`）で別の版を使い、見出しを `## [アプリ X.Y.Z] - 日付` / `## [web X.Y.Z] - 日付` に分けます。比較リンクは `[アプリ X.Y.Z]: …/compare/v<前のアプリ版>...vX.Y.Z`、`[web X.Y.Z]: …/compare/web-v<前のweb版>...web-vX.Y.Z`（webの最初だけ `v1.8.0...web-vX.Y.Z`）です。アプリの項目には、必要なwebの版があれば書きます。
 
+## [web 2.4.0] - 2026-12-05
+
+HoYoverseへのログインと、トークンの自動の再発行を加えた版です（#54・#55・#56・#57）。
+
+### 追加
+
+- 設定 › HoYoLAB連携に「Cookieの自動更新（HoYoverseログイン）」を加えました（#55・#56）。HoYoverseのメールアドレスとパスワードを1回だけ入れると、AHDがHoYoverseにログインして `stoken` を保存します。HoYoverseが求めたときだけ、CAPTCHA（Geetestの公式の部品）を自分で解くか、メールで届いた認証コードを入れます。AHDはCAPTCHAを解きません。パスワードは受け取った直後にHoYoverseの公開鍵で暗号化し、保存もログ出力もしません。
+- HoYoLAB連携のない利用者も、このログインで連携できます（#55）。連携済みの利用者は、同じHoYoLABアカウントでだけログインできます。違うアカウントでは何も保存しません。
+- HoYoLABがトークンを拒否したとき、保存した `stoken` から新しい `cookie_token_v2` と `ltoken_v2` を1回だけ発行してもらい、Cookieの登録と同じ本人確認を通してから保存し、拒否された要求を1回だけ送り直します（#54）。交換コードの引き換え・ゲームの情報の読み取り・ログインボーナスで働きます。定期的な更新はしません。Cookieを貼り付けるときに `stoken` を含めることもできます。
+- `stoken` もHoYoverseに拒否されたときは、Cookie無効の通知と交換コードの要対応の案内で「HoYoverseに再ログイン」を案内します（#54・#56）。自動更新は、連携の画面でいつでもやめられます（Cookieは残ります）。
+- APIに `GET/POST/DELETE /api/v1/me/hoyolab/login`、`POST /api/v1/me/hoyolab/login/captcha`・`/captcha/refresh`・`/email`・`/code`、`PUT/DELETE /api/v1/me/hoyolab/stoken` を加えました（どれもセッション専用で、APIトークンでは使えません）。`GET /api/v1/me/hoyolab` に `renewal_credentials`・`renewal_rejected`・`renewed_at`・`renewal_rejected_at`・`remedy` を、`GET /api/v1/code-redemption` とアプリの受信箱の項目に `remedy` を加えました。
+- `/metrics` に `ahd_hoyolab_token_renewals_total{trigger,outcome}`・`ahd_hoyolab_renewal_links`・`ahd_hoyoverse_logins_total{outcome}`・`ahd_hoyoverse_login_retcodes_total{step,retcode}` を加えました。
+
+2026-12-05 に、所有者の承認のもと、所有者本人のアカウントで1回だけ、ローカルのビルドからログイン（メールの認証コードの分岐）とトークンの再発行を確かめました（`docs/hoyolab/stoken.md`）。CAPTCHAの分岐と、交換コードの引き換え・ログインボーナスからの再発行は、まだ本物では試していません。
+
+### サーバー
+
+- DBマイグレーション `m20261205_000020_hoyolab_renewal`（連携に `renewal_credentials` と `renewal_rejected_at` を加える）と `m20261205_000021_hoyolab_renewed_at`（最後に再発行した日時）を起動時に適用します。
+- 新しい外向きの接続先は `sg-public-api.hoyoverse.com`（HTTPS。ログインと再発行のときだけ）です。外向きの通信を絞っている場合は許可してください。
+- CSPに、Geetestの部品のホスト（`static.geetest.com`・`api-na.geetest.com`・`gcaptcha4.captchami.com`）を加えました。ブラウザがCAPTCHAの手順でだけ読み込みます。
+- 環境変数・設定の変更はありません。HoYoverseに送る端末IDは `HOYOLAB_COOKIE_KEY` から導くので、鍵を入れ替えると、各利用者の次のログインでメールの認証が1回増えます。
+
+## [アプリ 2.4.0] - 2026-12-05
+
+HoYoverseへのログインと、トークンの自動の再発行を加えた版です（#54・#55・#56・#57）。内容は上の [web 2.4.0] と同じです。
+
+### 追加
+
+- 設定 › HoYoLAB連携の「Cookieの自動更新（HoYoverseログイン）」（#56）。CAPTCHAの手順でだけ、Geetestの部品をGeetestのサーバーから読み込みます。Geetestのポップアップは戻るボタンで閉じます。パスワードは端末に保存しません。
+- 交換コードのタブとダッシュボードのログインボーナスの案内に、`stoken` も拒否されたときの「HoYoverseに再ログイン」を加えました（#56）。
+
+### サーバーとの互換性
+
+- HoYoverseへのログインと自動更新の区画は、web 2.4.0以降のサーバーでだけ使えます。web 2.3.2以前のサーバーでは「未設定」と表示し、ログインは始められません。ほかの表示はそのまま使えます。
+
 ## [web 2.3.2] - 2026-11-24
 
 交換コードのタブからエラー番号の表示を消し、「一覧のコードをまとめて引き換える」を加えた版です（#51・#52）。新しい機能を含みますが、版は所有者の指定で 2.3.2 です。
@@ -464,6 +499,8 @@ webの最初の独立リリースです（1.8.0 まではアプリと共通の�
 
 - APIとDBマイグレーションの変更はありません（`src/` の変更なし）。コンテナイメージはタグから通常どおり作られます。
 
+[web 2.4.0]: https://git.attodao.cc/AttODao/AttOsHoYoDashboard/compare/web-v2.3.2...web-v2.4.0
+[アプリ 2.4.0]: https://git.attodao.cc/AttODao/AttOsHoYoDashboard/compare/v2.3.2...v2.4.0
 [web 2.3.2]: https://git.attodao.cc/AttODao/AttOsHoYoDashboard/compare/web-v2.3.1...web-v2.3.2
 [アプリ 2.3.2]: https://git.attodao.cc/AttODao/AttOsHoYoDashboard/compare/v2.3.1...v2.3.2
 [web 2.3.1]: https://git.attodao.cc/AttODao/AttOsHoYoDashboard/compare/web-v2.3.0...web-v2.3.1
