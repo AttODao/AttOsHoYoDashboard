@@ -118,6 +118,40 @@ impl RenewalStats {
     }
 }
 
+/// What lets HoYoLAB accept a link again, for notices and screens (`remedy` fields).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::dashboard) enum Remedy {
+    /// HoYoverse refused the stored `stoken`: a new HoYoverse login (or a Cookie).
+    HoyoverseLogin,
+    /// The Cookie stopped working and no `stoken` was refused: a fresh Cookie or a
+    /// HoYoverse login.
+    Cookie,
+}
+
+impl Remedy {
+    /// None while the link works (or its Cookie was removed on purpose).
+    pub(in crate::dashboard) fn of(link: &hoyolab_account::Model) -> Option<Self> {
+        if link.auth_status == "removed" {
+            None
+        } else if link.renewal_rejected_at.is_some() {
+            Some(Self::HoyoverseLogin)
+        } else if link.auth_status == "cookie_invalid"
+            || link.redemption_action.as_deref() == Some("cookie_invalid")
+        {
+            Some(Self::Cookie)
+        } else {
+            None
+        }
+    }
+
+    pub(in crate::dashboard) fn label(self) -> &'static str {
+        match self {
+            Self::HoyoverseLogin => "hoyoverse_login",
+            Self::Cookie => "cookie",
+        }
+    }
+}
+
 /// The link a rejected request was made for: its owner, id and credential version.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::dashboard) struct RenewalTarget {

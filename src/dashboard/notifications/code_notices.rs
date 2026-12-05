@@ -2,7 +2,7 @@
 //! run), the summary of codes redeemed for the user (one per user and redemption run) and
 //! the notice that redemption waits for the user's action.
 use super::{Notice, channel::Notifications, messages::word};
-use crate::dashboard::{db::entities::hoyolab_account, error::Result};
+use crate::dashboard::{db::entities::hoyolab_account, error::Result, hoyolab::renewal::Remedy};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use uuid::Uuid;
 
@@ -60,7 +60,7 @@ impl Notifications {
                 .filter(hoyolab_account::Column::OwnerUserId.eq(user))
                 .one(&self.db)
                 .await?
-                .is_some_and(|link| link.renewal_rejected_at.is_some());
+                .is_some_and(|link| Remedy::of(&link) == Some(Remedy::HoyoverseLogin));
         let action = if stoken_refused {
             "login_required"
         } else {

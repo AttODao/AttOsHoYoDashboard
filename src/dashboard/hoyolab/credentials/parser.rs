@@ -1,7 +1,7 @@
 //! Cookie parsing and normalization, without ownership verification.
 use super::{Credentials, MAX_COOKIE_LEN, Renewal};
 use crate::dashboard::error::{Error, Result};
-use attoshoyodashboard::hoyolab::RenewedTokens;
+use attoshoyodashboard::hoyolab::{LoginTokens, RenewedTokens};
 use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
@@ -61,21 +61,43 @@ impl Credentials {
     /// same account, with the `stoken` kept. Upstream values are checked like a Cookie's.
     pub(in crate::dashboard) fn renewed(&self, tokens: &RenewedTokens) -> Result<Self> {
         let renewal = self.renewal.clone().ok_or(Error::Internal)?;
-        let ltoken = parse_cookie_token(&tokens.ltoken_v2)?;
-        let cookie_token = parse_cookie_token(&tokens.cookie_token_v2)?;
-        let mid = renewal.mid.clone();
-        let redemption = format!(
-            "cookie_token_v2={cookie_token}; account_id_v2={}; account_mid_v2={mid}",
-            self.claimed_uid
-        );
-        v2_credentials(
-            ltoken,
-            self.claimed_uid.clone(),
-            Some(&mid),
-            Some(redemption),
-            Some(renewal),
-        )
+        minted(self.claimed_uid.clone(), renewal, tokens)
     }
+
+    /// The credentials a HoYoverse login yields: its `stoken` and MID, and the tokens
+    /// minted from them, all claiming the login's account ID. The claim is not proof: the
+    /// caller verifies the minted ltoken upstream like a pasted Cookie.
+    pub(in crate::dashboard) fn from_login(
+        login: &LoginTokens,
+        tokens: &RenewedTokens,
+    ) -> Result<Self> {
+        let stoken = parse_cookie_token(&login.stoken)?;
+        if !stoken.starts_with("v2_") {
+            return Err(Error::Invalid("HoYoverse login did not return a v2 stoken"));
+        }
+        let renewal = Renewal {
+            stoken: stoken.to_owned(),
+            mid: parse_cookie_token(&login.mid)?.to_owned(),
+        };
+        minted(parse_uid(&login.aid)?, renewal, tokens)
+    }
+}
+
+/// The ltoken pair and redemption credentials from minted tokens, with the `stoken`.
+fn minted(claimed_uid: String, renewal: Renewal, tokens: &RenewedTokens) -> Result<Credentials> {
+    let ltoken = parse_cookie_token(&tokens.ltoken_v2)?;
+    let cookie_token = parse_cookie_token(&tokens.cookie_token_v2)?;
+    let mid = renewal.mid.clone();
+    let redemption = format!(
+        "cookie_token_v2={cookie_token}; account_id_v2={claimed_uid}; account_mid_v2={mid}"
+    );
+    v2_credentials(
+        ltoken,
+        claimed_uid,
+        Some(&mid),
+        Some(redemption),
+        Some(renewal),
+    )
 }
 
 fn checked_header(raw: &str) -> Result<&str> {

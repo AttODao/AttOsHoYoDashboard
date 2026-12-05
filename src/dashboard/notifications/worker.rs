@@ -14,6 +14,7 @@ use crate::dashboard::{
     },
     error::Result,
     games::service::{GameStatus, Games},
+    hoyolab::renewal::Remedy,
     rewards::schedule::ScheduleZone,
 };
 use chrono::{DateTime, Duration, Utc};
@@ -306,10 +307,9 @@ impl<G: crate::dashboard::hoyolab::gateway::Gateway> Notifier<G> {
                 .personal_channel(row.owner_user_id)
                 .await?;
             // A refused stoken means only a new HoYoverse login (or Cookie) helps.
-            let remedy = if row.renewal_rejected_at.is_some() {
-                "cookie_remedy_login"
-            } else {
-                "cookie_remedy_cookie"
+            let remedy = match Remedy::of(&row) {
+                Some(Remedy::HoyoverseLogin) => "cookie_remedy_login",
+                _ => "cookie_remedy_cookie",
             };
             let notice = Notice::new(
                 "cookie_invalid",

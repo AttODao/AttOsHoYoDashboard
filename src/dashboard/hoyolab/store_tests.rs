@@ -325,3 +325,57 @@ async fn database_enforces_unique_owner_verified_uid_state_and_cascade() {
         .unwrap();
     stored(b.id, Some("123")).insert(&fixture.db).await.unwrap();
 }
+
+#[tokio::test]
+async fn removing_the_stoken_keeps_the_cookie_and_needs_a_session() {
+    use crate::dashboard::{
+        codes::test_support::ready_user,
+        hoyolab::{gateway::LiveGateway, test_support::stoken_link},
+    };
+    let fixture = TestDatabase::new().await;
+    let actor = ready_user(&fixture.db, "owner").await;
+    let store: CookieStore<LiveGateway> = CookieStore::new(fixture.db.clone(), key());
+    assert!(matches!(
+        store.remove_stoken(&actor).await,
+        Err(Error::NotFound)
+    ));
+    let link = stoken_link(&fixture.db, &key(), actor.user.id, "42", "verified").await;
+    // An API token never reaches it.
+    let token = Identity {
+        token_hash: "synthetic-token-hash".into(),
+        credential: Credential::ApiToken {
+            id: Uuid::new_v4(),
+            scope: crate::dashboard::auth::api_tokens::Scope::Run,
+        },
+        user: actor.user.clone(),
+    };
+    assert!(store.remove_stoken(&token).await.is_err());
+    store.remove_stoken(&actor).await.unwrap();
+    let row = hoyolab_account::Entity::find_by_id(link.id)
+        .one(&fixture.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.auth_status, "verified");
+    assert_eq!(row.credential_version, link.credential_version);
+    assert!(!row.renewal_credentials);
+    assert_eq!(row.renewal_rejected_at, None);
+    let cookie = store
+        .key
+        .open(actor.user.id, Some("42"), row.sealed_credentials().unwrap())
+        .unwrap();
+    assert!(!cookie.has_renewal());
+    assert!(cookie.redemption().is_some());
+    assert_eq!(
+        audit::Entity::find()
+            .filter(audit::Column::Action.eq("hoyolab_stoken_removed"))
+            .count(&fixture.db)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(matches!(
+        store.remove_stoken(&actor).await,
+        Err(Error::NotFound)
+    ));
+}

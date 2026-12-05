@@ -54,6 +54,7 @@ flowchart TD
 - Cookie parserはlegacy/v2の正規化保存に対応する。ブラウザからコピーした `Cookie: ...` ヘッダー行を受け付け、空・値なし・不正な名前の要素は無視する。新規登録では有効な `ltoken_v2`・`ltuid_v2`・`ltmid_v2` が各1つ必須で、それ以外（旧形式Cookieや他のUID/MID alias、その重複・不一致）は無視する。MIDの必須性は未実証のため、MIDなしの登録は受け付けない。保存済みCookieの復号時は、MIDなし・旧形式も従来どおり読み込む。draft verification pathは現在 v2 ltoken credential だけを受け入れる。MIDが本当に不要かは未実証で、`ltuid`+`ltoken`だけで十分とは書かない。
 - 交換コード用に、新規登録のCookieに `cookie_token_v2` があれば同じアカウントの `account_id_v2`（`ltuid_v2` と一致すること。なし・不一致・重複は登録を拒む）とともに同じ暗号文に保存する。登録し直すまでは通知のみ（`notify`）しか使えないことは所有者が了承済み。読み取り・ログインボーナスの要求には送らず、引き換えの要求にだけ `cookie_token_v2`・`account_id_v2`・`account_mid_v2`（`ltmid_v2` と同じ値）を送る。APIは有無の真偽値（`GET /me/hoyolab` の `redemption_credentials`）だけを返す。Cookieの更新は従来どおり `credential_version` を上げ、`cookie_token_v2` のないCookieへの更新はそのUIDの `auto` を `notify` に戻す。詳細は [`docs/hoyolab/authentication.md`](../hoyolab/authentication.md)。
 - トークンの再発行: 新規登録のCookieに `stoken`（v2、`v2_` で始まる）があれば、同じアカウントの `mid`（なければ `ltmid_v2`・`account_mid_v2`）とともに同じ暗号文に保存する（`stuid`・`account_id_v2`・`ltuid_v2` が申告UIDと違う、`mid` が `ltmid_v2` と違う、MIDがない、値が不正なら登録を拒む。`stoken_v2` という名前は無視する）。HoYoLABがトークンを拒否したとき（Cookie無効の retcode `-100`・`10001`・`-1071`）にだけ、HoYoverse（`sg-public-api.hoyoverse.com` の `getBySToken`）から新しい `ltoken_v2` と `cookie_token_v2` を発行してもらい、Cookie登録と同じ2つの本人確認で連携の検証済みUIDと一致したときだけ保存して、拒否された要求を1回だけ送り直す。定期的・先回りの更新はしない。所有者ごとの操作ロックの下で1回にまとめ、`credential_version` は上げない（アカウントは変わらない）。再発行が失敗すれば従来どおり（読み取り・ログインボーナスは連携を `cookie_invalid`、交換コードは要対応）。HoYoverseが `stoken` を拒否した（同じ retcode、または別アカウントのトークン）ときは `stoken` を消して記録し、通知で HoYoverse へのログインのやり直しを案内する。`stoken` のないCookieへの更新とCookie削除で `stoken` も消え、ユーザー削除で行ごと消える。APIは真偽値（`GET /me/hoyolab` の `renewal_credentials`・`renewal_rejected`）だけを返し、設定の書き出しにも含めない。管理者の無効化・パスワード再発行ではCookieと同じく残す。詳細は [`docs/hoyolab/stoken.md`](../hoyolab/stoken.md)。
+- HoYoverseログイン: 連携タブから、HoYoverseのメールアドレス（アカウント）とパスワードを1回だけ送ってHoYoverseのアプリのパスワードログインを行い、得た `stoken` と `mid` を保存できる。HoYoverseがCAPTCHA（Geetest）を求めたら利用者がブラウザで解き（AHDは解かない）、メールの認証コードを求めたら利用者が入力する。ログインできたら `stoken` から `ltoken_v2`・`cookie_token_v2` を発行し、貼り付けたCookieと同じ本人確認とUIDの同期を済ませてから、すべてを一度に保存する（失敗したら何も保存しない）。連携のない利用者はこれで連携できる。連携済みの利用者は同じHoYoLABアカウントでだけログインでき、違えば何も保存しない（別アカウントへの置き換えはしない）。成功はCookieの再登録と同じく、Cookie無効・交換コードの一時停止・`stoken` の拒否の記録を解き、待っているコードがあれば引き換えを1回始める。パスワードは受け取った直後にHoYoverseの公開鍵で暗号化し、その形だけをCAPTCHAかコードを待つあいだメモリーに持つ（1人1つ、10分）。保存・ログ出力はしない。開始は利用者ごと・アカウントごとに10分に5回まで。利用者に見える応答にはretcodeを出さない。`DELETE /me/hoyolab/stoken` で `stoken` だけを消して自動更新をやめられる（Cookieは残る）。`GET /me/hoyolab`・`GET /code-redemption`・アプリの受信箱は、連携を直す手段を `remedy`（`hoyoverse_login`・`cookie`）で返す。すべてセッション専用。
 - Cookie平文はAPIで返さず、ownerと検証済みUID contextに束縛してAES-256-GCMで保存する。key/AAD mismatchや改竄はfail closed。ブラウザUIもlocalStorageに秘密を保存せず、same-origin credentialsでAPIを呼ぶ。
 - roles syncで見つかった新ゲームUIDはhidden by default。未検出UIDは管理用に保持し、取得・表示しない。再検出時は以前のvisibilityを復元する。
 
@@ -216,7 +217,7 @@ OpenAPI 3.1 の正本は [`../dashboard-api.json`](../dashboard-api.json)。現�
 - auth: login/logout、passkey login start/finish、app-login exchange
 - me: `/api/v1/me`, password, passkeys, app-login approval, deletion
 - admin: user list/create/active/reset/delete
-- HoYoLAB: status/cookie/verify/sync
+- HoYoLAB: status/cookie/verify/sync、stoken削除（`DELETE /me/hoyolab/stoken`）、HoYoverseログイン（`GET/POST/DELETE /me/hoyolab/login`、`POST /me/hoyolab/login/captcha`・`/captcha/refresh`・`/email`・`/code`。セッション専用）
 - games: game accounts list/visibility/status/challenges/calendar/resource-history
 - rewards: settings/update/manual run/history
 - redemption codes: `GET /codes`、`GET /code-settings`、`PATCH /code-settings/{id}`、`GET /code-history`、`GET /code-redemption`、`POST /code-redemption/run`、`POST /code-redemption/codes`、`POST /code-redemption/listed`、`GET/PUT /admin/codes`
@@ -224,4 +225,4 @@ OpenAPI 3.1 の正本は [`../dashboard-api.json`](../dashboard-api.json)。現�
 
 ## 9. 対象外
 
-招待・自由登録、PAT/Scope、メール復旧、定期的・先回りのCookie更新（保存した `stoken` からの再発行は、HoYoLABがトークンを拒否したときに1要求あたり1回だけ行う。§4）、複数HoYoLAB連携、別UID置換、CAPTCHA自動突破、他人へのゲームデータ共有、中国本土版、原神・崩壊：スターレイル以外、網羅的キャラクター戦績、email通知、FCMによるプッシュ（Androidアプリのサーバー通知は受信箱のポーリングと、任意のUnifiedPushによる起床だけ）、native mobile app、SSR/fullstack新server、DST対応。
+招待・自由登録、PAT/Scope、メール復旧、定期的・先回りのCookie更新（保存した `stoken` からの再発行は、HoYoLABがトークンを拒否したときに1要求あたり1回だけ行う。§4）、複数HoYoLAB連携、別UID置換、CAPTCHA自動突破（HoYoverseログインのCAPTCHAは利用者が解く）、パスワードの保存、他人へのゲームデータ共有、中国本土版、原神・崩壊：スターレイル以外、網羅的キャラクター戦績、email通知、FCMによるプッシュ（Androidアプリのサーバー通知は受信箱のポーリングと、任意のUnifiedPushによる起床だけ）、native mobile app、SSR/fullstack新server、DST対応。

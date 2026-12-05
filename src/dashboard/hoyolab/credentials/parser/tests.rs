@@ -491,3 +491,71 @@ fn renewed_credentials_replace_both_tokens_and_keep_the_account_and_stoken() {
             .is_err()
     );
 }
+
+#[test]
+fn login_credentials_carry_the_minted_tokens_the_stoken_and_the_login_account() {
+    let login = LoginTokens {
+        stoken: STOKEN.into(),
+        aid: "42".into(),
+        mid: MID.into(),
+    };
+    let tokens = RenewedTokens {
+        ltoken_v2: "v2_minted-ltoken".into(),
+        cookie_token_v2: "minted-cookie-token".into(),
+    };
+    let credentials = Credentials::from_login(&login, &tokens).unwrap();
+    assert_eq!(
+        credentials.as_str(),
+        format!("ltoken_v2=v2_minted-ltoken; ltuid_v2=42; ltmid_v2={MID}")
+    );
+    assert_eq!(
+        credentials.redemption(),
+        Some(
+            format!("cookie_token_v2=minted-cookie-token; account_id_v2=42; account_mid_v2={MID}")
+                .as_str()
+        )
+    );
+    assert_eq!(credentials.claimed_uid(), "42");
+    let renewal = credentials.renewal_credentials().unwrap();
+    assert_eq!(
+        (renewal.stoken, renewal.mid, renewal.account_id),
+        (STOKEN, MID, "42")
+    );
+    // Sealed and opened again, it is the same Cookie a paste with these values gives.
+    let reopened = Credentials::parse(&credentials.sealed_text()).unwrap();
+    assert_eq!(reopened.sealed_text(), credentials.sealed_text());
+    // Unusable answers are refused without echoing them.
+    for (stoken, aid, mid) in [
+        ("v1_fake-stoken", "42", MID),
+        ("fake-stoken", "42", MID),
+        (STOKEN, "4a", MID),
+        (STOKEN, "", MID),
+        (STOKEN, "42", "bad;mid"),
+        ("v2_bad stoken", "42", MID),
+    ] {
+        let error = Credentials::from_login(
+            &LoginTokens {
+                stoken: stoken.into(),
+                aid: aid.into(),
+                mid: mid.into(),
+            },
+            &tokens,
+        )
+        .err()
+        .unwrap();
+        assert!(
+            !format!("{error:?} {error}").contains("fake-stoken"),
+            "{stoken}"
+        );
+    }
+    assert!(
+        Credentials::from_login(
+            &login,
+            &RenewedTokens {
+                ltoken_v2: "bad;token".into(),
+                cookie_token_v2: "ok".into(),
+            },
+        )
+        .is_err()
+    );
+}

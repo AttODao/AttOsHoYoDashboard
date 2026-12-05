@@ -93,11 +93,19 @@ impl<G: Gateway> CookieStore<G> {
         validate_roles(&roles)?;
         let tx = self.db.begin().await?;
         self.actor_locked(&tx, actor).await?;
-        let row = hoyolab_account::Entity::find()
+        let row = match hoyolab_account::Entity::find()
             .filter(hoyolab_account::Column::OwnerUserId.eq(actor.user.id))
             .one(&tx)
             .await?
-            .ok_or(Error::InitialSetupRequired)?;
+        {
+            Some(row) => row,
+            // A HoYoverse login links a user who has no link row yet: the row appears only
+            // now, after both identity checks, so a failed check leaves nothing behind.
+            None if expected.is_none() && submitted => {
+                self.pending_row(&tx, actor.user.id, cookie).await?
+            }
+            None => return Err(Error::InitialSetupRequired),
+        };
         if row.hoyolab_uid.as_deref() != expected {
             return Err(Error::Forbidden);
         }
@@ -191,6 +199,35 @@ impl<G: Gateway> CookieStore<G> {
         tx.commit().await?;
         Ok(())
     }
+    /// The unverified row a Cookie submission would have stored first, inserted inside
+    /// the caller's transaction just before it is verified.
+    async fn pending_row(
+        &self,
+        tx: &DatabaseTransaction,
+        owner: Uuid,
+        cookie: &Credentials,
+    ) -> Result<hoyolab_account::Model> {
+        let now = Utc::now();
+        Ok(hoyolab_account::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            owner_user_id: Set(owner),
+            hoyolab_uid: Set(None),
+            encrypted_credentials: Set(Some(self.key.seal(owner, None, cookie)?)),
+            credential_version: Set(1),
+            auth_status: Set("pending_verification".to_owned()),
+            created_at: Set(now),
+            updated_at: Set(now),
+            verified_at: Set(None),
+            redemption_credentials: Set(cookie.redemption().is_some()),
+            redemption_action: Set(None),
+            redemption_action_at: Set(None),
+            renewal_credentials: Set(cookie.has_renewal()),
+            renewal_rejected_at: Set(None),
+        }
+        .insert(tx)
+        .await?)
+    }
+
     pub(in crate::dashboard) async fn sync(&self, actor: &Identity) -> Result<()> {
         let _operation = self.operations.acquire(actor.user.id).await;
         let (row, mut cookie) = self.ready_link(actor).await?;

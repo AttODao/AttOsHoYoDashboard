@@ -344,8 +344,8 @@ async fn redemption_requests_need_a_session_redemption_credentials_and_respect_b
         body(response).await,
         json!({"available": true, "redemption_credentials": false, "action_required": null,
                "action_at": null, "action_retcode": null, "cookie_verified_at": null,
-               "action_after_cookie_update": false, "running": false, "pending": 0,
-               "bulk": []})
+               "action_after_cookie_update": false, "remedy": null, "running": false,
+               "pending": 0, "bulk": []})
     );
     // A link whose Cookie lacks cookie_token_v2 can neither enter codes nor take `auto`.
     let plain = link(&app.accounts.db, admin.user.id, "100000001", "verified").await;

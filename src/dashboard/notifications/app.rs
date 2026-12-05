@@ -9,8 +9,9 @@ use crate::dashboard::{
         accounts::require_ready,
         sessions::{Identity, Sessions},
     },
-    db::entities::{app_device, app_notification},
+    db::entities::{app_device, app_notification, hoyolab_account},
     error::{Error, Result},
+    hoyolab::renewal::Remedy,
 };
 use chrono::{DateTime, Duration, Utc};
 use sea_orm::{
@@ -41,6 +42,11 @@ pub(super) fn target(kind: &str) -> &'static str {
     }
 }
 
+/// Notices whose remedy is fixing the HoYoLAB link.
+fn remedied(kind: &str) -> bool {
+    matches!(kind, "cookie_invalid" | "code_action_required")
+}
+
 #[derive(Serialize)]
 pub(in crate::dashboard) struct DeviceView {
     id: Uuid,
@@ -58,6 +64,9 @@ pub(in crate::dashboard) struct InboxEntry {
     body: String,
     url: String,
     created_at: DateTime<Utc>,
+    /// For Cookie and redemption-pause notices: what fixes the link now
+    /// (`hoyoverse_login` or `cookie`, as `GET /me/hoyolab` says), null once it works.
+    remedy: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -156,10 +165,23 @@ impl Notifications {
         let more = rows.len() as u64 > PAGE;
         rows.truncate(PAGE as usize);
         let cursor = rows.last().map_or(after.max(0), |row| row.id);
+        // The remedy is read from the link as it is now, once per page.
+        let remedy = if rows.iter().any(|row| remedied(&row.kind)) {
+            hoyolab_account::Entity::find()
+                .filter(hoyolab_account::Column::OwnerUserId.eq(fresh.user.id))
+                .one(&self.db)
+                .await?
+                .as_ref()
+                .and_then(Remedy::of)
+                .map(Remedy::label)
+        } else {
+            None
+        };
         Ok(InboxView {
             items: rows
                 .into_iter()
                 .map(|row| InboxEntry {
+                    remedy: remedy.filter(|_| remedied(&row.kind)),
                     id: row.id,
                     kind: row.kind,
                     tag: row.tag,

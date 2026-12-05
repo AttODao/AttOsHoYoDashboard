@@ -140,6 +140,7 @@ pub(super) async fn metrics(
         );
     }
     renewals(&app, &mut out).await?;
+    hoyoverse_logins(&app, &mut out);
     codes(&app, &mut out).await?;
     Ok((
         [(
@@ -148,6 +149,36 @@ pub(super) async fn metrics(
         )],
         out,
     ))
+}
+
+/// HoYoverse login steps by outcome (every label from the start), and the retcodes of
+/// refused HoYoverse requests by step.
+fn hoyoverse_logins(app: &App, out: &mut String) {
+    let _ = writeln!(
+        out,
+        "# HELP ahd_hoyoverse_logins_total HoYoverse login steps since start, by outcome (linked: the stoken was stored on a verified link).\n# TYPE ahd_hoyoverse_logins_total counter"
+    );
+    let empty = crate::dashboard::hoyolab::login::outcome::LoginStats::default();
+    let stats = app
+        .hoyoverse
+        .as_deref()
+        .map_or(&empty, |logins| logins.stats());
+    for (outcome, count) in stats.outcomes() {
+        let _ = writeln!(
+            out,
+            "ahd_hoyoverse_logins_total{{outcome=\"{outcome}\"}} {count}"
+        );
+    }
+    let _ = writeln!(
+        out,
+        "# HELP ahd_hoyoverse_login_retcodes_total Refused HoYoverse login requests since start, by step and retcode.\n# TYPE ahd_hoyoverse_login_retcodes_total counter"
+    );
+    for (step, retcode, count) in stats.retcodes() {
+        let _ = writeln!(
+            out,
+            "ahd_hoyoverse_login_retcodes_total{{step=\"{step}\",retcode=\"{retcode}\"}} {count}"
+        );
+    }
 }
 
 /// Token renewals from a stored stoken, and how many links can renew.

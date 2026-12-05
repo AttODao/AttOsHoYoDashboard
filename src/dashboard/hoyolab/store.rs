@@ -269,6 +269,53 @@ impl<G: Gateway> CookieStore<G> {
         Ok(())
     }
 
+    /// Turns automatic renewal off: forgets only the stored `stoken` and its MID, and
+    /// keeps the Cookie, its verification and every other state. NotFound when there is
+    /// no stored `stoken` (nor a record of a refused one) to forget.
+    pub(in crate::dashboard) async fn remove_stoken(&self, actor: &Identity) -> Result<()> {
+        // Serialize with renewals so none stores the stoken again right after.
+        let _operation = self.operations.acquire(actor.user.id).await;
+        let tx = self.db.begin().await?;
+        let fresh = self.actor_locked(&tx, actor).await?;
+        // A session-only operation: an API token never reaches it.
+        Sessions::authenticate(&tx, &actor.token_hash).await?;
+        let Some(row) = hoyolab_account::Entity::find()
+            .filter(hoyolab_account::Column::OwnerUserId.eq(fresh.user.id))
+            .one(&tx)
+            .await?
+            .filter(|row| {
+                row.auth_status != "removed"
+                    && (row.renewal_credentials || row.renewal_rejected_at.is_some())
+            })
+        else {
+            return Err(Error::NotFound);
+        };
+        let blob = row.sealed_credentials()?;
+        let cookie = self
+            .key
+            .open(fresh.user.id, row.hoyolab_uid.as_deref(), blob)?;
+        let sealed = self.key.seal(
+            fresh.user.id,
+            row.hoyolab_uid.as_deref(),
+            &cookie.without_renewal(),
+        )?;
+        let mut row = row.into_active_model();
+        row.encrypted_credentials = Set(Some(sealed));
+        row.renewal_credentials = Set(false);
+        row.renewal_rejected_at = Set(None);
+        row.updated_at = Set(Utc::now());
+        row.update(&tx).await?;
+        record(
+            &tx,
+            Some(fresh.user.id),
+            fresh.user.id,
+            "hoyolab_stoken_removed",
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Forget the stored Cookie. A verified link keeps its UID binding, game
     /// visibility, history, send guards and redemption ledger so the same account can be
     /// restored without resending anything; automatic claiming and every UID's

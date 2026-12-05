@@ -3,7 +3,7 @@ use super::App;
 use crate::dashboard::{
     auth::sessions::Identity,
     error::{Error, Result},
-    hoyolab::store::CookieStore,
+    hoyolab::{renewal::Remedy, store::CookieStore},
 };
 use axum::{
     Json, Router,
@@ -47,6 +47,9 @@ async fn status(
         "renewal_credentials":row.as_ref().is_some_and(|row| row.auth_status != "removed" && row.renewal_credentials),
         // HoYoverse refused the stored stoken: a new HoYoverse login (or Cookie) is the remedy.
         "renewal_rejected":row.as_ref().is_some_and(|row| row.auth_status != "removed" && row.renewal_rejected_at.is_some()),
+        // What makes HoYoLAB accept the link again: `hoyoverse_login` after HoYoverse
+        // refused the stoken, `cookie` otherwise, null while it works.
+        "remedy":row.as_ref().and_then(Remedy::of).map(Remedy::label),
         "verification_available":true,
     })))
 }
