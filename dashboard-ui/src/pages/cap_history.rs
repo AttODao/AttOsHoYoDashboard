@@ -1,4 +1,5 @@
 use super::common::{WarningLine, refresh_problem};
+use super::disclosure::{Fold, HelpTip};
 use super::icons::{Glyph, Icon, Status};
 use crate::app::display::{days_hours, hours_minutes};
 use crate::app::preferences::{Preferences, use_preferences};
@@ -9,12 +10,15 @@ use dioxus::prelude::*;
 /// `width`, so the hatch pattern keeps its pixel size at every card width.
 const TIMELINE_WIDTH: f64 = 100.0;
 
-/// Time at cap in the last 7 days below the primary resource: the history icon with a
-/// short title and the total, a 7-day timeline told apart by shape (at cap: a full-height
-/// block; recovering: a thin line; unknown: hatched), the unknown time when there is any,
-/// and the same breakdown as a sentence for screen readers. There is no axis or legend. The timeline is SVG geometry (percentage `x`/`width`
-/// attributes), so it needs no inline styles under the CSP. Hidden until the first history arrives (and on servers
-/// without the endpoint).
+/// Time at cap in the last 7 days below the primary resource, folded (`Fold`, closed by
+/// default) behind the history icon with a short title and the total. Opened: a 7-day
+/// timeline told apart by shape (at cap: a full-height block; recovering: a thin line;
+/// unknown: hatched), the unknown time when there is any, the (?) help naming the shapes,
+/// and the same breakdown as a sentence for screen readers. There is no axis or legend.
+/// The timeline is SVG geometry (percentage `x`/`width` attributes), so it needs no inline
+/// styles under the CSP. A fetch problem stays visible above the fold. Hidden until the
+/// first history arrives (and on servers without the endpoint); with nothing recorded yet it
+/// is one visible line (icon, title, empty state) without a fold.
 #[component]
 pub(super) fn CapHistory(
     game: &'static str,
@@ -39,48 +43,57 @@ pub(super) fn CapHistory(
         .unwrap_or_default();
     let totals = recorded.map(Totals::of);
     let pattern = format!("cap-unknown-{game}");
+    let title = ui.text("history.title");
     rsx! {
         div { class: "cap-history",
-            p { class: "cap-history-head",
-                Glyph { icon: Icon::History }
-                span { class: "cap-history-title", {ui.text("history.title")} }
-                if let Some(totals) = totals {
-                    strong { class: "cap-history-value", {elapsed_text(totals.at_cap, ui)} }
-                }
-            }
             if let Some(key) = error {
                 WarningLine {
                     status: if history.is_some() { Status::Warn } else { Status::Failed },
                     text: ui.text(refresh_problem(key, history.is_some(), "history.fetch_failed")),
                 }
             }
+            // Closed by default: the header row keeps the icon, the title and the total.
             if let Some(totals) = totals {
-                svg {
-                    class: "cap-timeline", "aria-hidden": "true", "focusable": "false",
-                    defs {
-                        pattern { id: "{pattern}", width: "6", height: "12", pattern_units: "userSpaceOnUse", pattern_transform: "rotate(45)",
-                            rect { class: "cap-hatch", width: "2", height: "12" }
+                Fold {
+                    section: format!("dashboard/cap-history/{game}"), title: title.to_owned(),
+                    icon: Icon::History, class: "cap-fold",
+                    aside: elapsed_text(totals.at_cap, ui),
+                    svg {
+                        class: "cap-timeline", "aria-hidden": "true", "focusable": "false",
+                        defs {
+                            pattern { id: "{pattern}", width: "6", height: "12", pattern_units: "userSpaceOnUse", pattern_transform: "rotate(45)",
+                                rect { class: "cap-hatch", width: "2", height: "12" }
+                            }
+                        }
+                        for (index, rect) in rects.into_iter().enumerate() {
+                            rect {
+                                key: "{index}", class: "cap-segment", "data-state": rect.state,
+                                x: "{rect.x:.2}%", y: rect.y(), width: "{rect.width:.2}%", height: rect.height(),
+                            }
+                            if rect.state == "unknown" {
+                                rect { key: "hatch-{index}", fill: "url(#{pattern})", x: "{rect.x:.2}%", y: "0", width: "{rect.width:.2}%", height: "100%" }
+                            }
                         }
                     }
-                    for (index, rect) in rects.into_iter().enumerate() {
-                        rect {
-                            key: "{index}", class: "cap-segment", "data-state": rect.state,
-                            x: "{rect.x:.2}%", y: rect.y(), width: "{rect.width:.2}%", height: rect.height(),
+                    div { class: "cap-foot",
+                        if totals.unknown > 0 {
+                            p { class: "cap-unknown", "aria-hidden": "true",
+                                span { class: "cap-swatch" }
+                                {ui.format("history.unknown", &[("duration", &elapsed_text(totals.unknown, ui))])}
+                            }
                         }
-                        if rect.state == "unknown" {
-                            rect { key: "hatch-{index}", fill: "url(#{pattern})", x: "{rect.x:.2}%", y: "0", width: "{rect.width:.2}%", height: "100%" }
-                        }
+                        // The timeline has no legend: the help names the three shapes.
+                        HelpTip { id: "cap-help-{game}", label: title, {ui.text("history.help")} }
                     }
+                    p { class: "visually-hidden", {description(resource, totals, ui)} }
                 }
-                if totals.unknown > 0 {
-                    p { class: "cap-unknown", "aria-hidden": "true",
-                        span { class: "cap-swatch" }
-                        {ui.format("history.unknown", &[("duration", &elapsed_text(totals.unknown, ui))])}
-                    }
-                }
-                p { class: "visually-hidden", {description(resource, totals, ui)} }
             } else if history.is_some() {
-                p { class: "cap-history-empty", {ui.text("history.no_data")} }
+                // Nothing recorded yet: an empty state stays visible, so there is nothing to fold.
+                p { class: "cap-history-head",
+                    Glyph { icon: Icon::History }
+                    span { {title} }
+                    span { class: "cap-history-empty", {ui.text("history.no_data")} }
+                }
             }
         }
     }

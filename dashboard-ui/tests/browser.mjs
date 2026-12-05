@@ -659,7 +659,7 @@ try{
  assert.ok(await genshin.locator('.status-metadata').isHidden(),'technical data is collapsed by default');
  await genshin.locator('details.status-details > summary').getByText('Details',{exact:true}).click();
  assert.ok(await genshin.locator('.status-metadata').isVisible(),'all stored metadata stays available');
- assert.equal(await genshin.locator('details').count(),1,'no second disclosure in the card');
+ assert.equal(await genshin.locator('details:not(.fold)').count(),1,'one fetch-details disclosure per card (the cap history is its own fold)');
  await genshin.locator('details.status-details > summary').click();
  for(const n of [3,4])assert.equal(counts.get('/api/v1/game-accounts/'+uid(n)+'/status')||0,0);
  // Endgame summary: one row per mode between the status and the login bonus, read after the status.
@@ -705,10 +705,31 @@ try{
  // Time at cap over 7 days: under the resin (or Trailblaze Power) block, stored data only.
  for(const n of [3,4])assert.equal(counts.get('/api/v1/game-accounts/'+uid(n)+'/resource-history')||0,0,'hidden or undetected UIDs never load the history');
  const genshinHistory=genshin.locator('.cap-history');
- await genshinHistory.locator('.cap-history-value').waitFor();
+ const historyFold=genshinHistory.locator('details.fold');
+ await historyFold.locator('summary .fold-aside').waitFor();
  assert.ok(await genshin.evaluate(panel=>{const h=panel.querySelector('.cap-history'),r=panel.querySelector('.resource-block'),t=panel.querySelector('.tiles');return h.previousElementSibling===r&&Boolean(h.compareDocumentPosition(t)&Node.DOCUMENT_POSITION_FOLLOWING);}),'the history sits between the resin and the tiles');
- assert.equal(await genshinHistory.locator('.cap-history-title').innerText(),'At cap, 7 days');
- assert.equal(await genshinHistory.locator('.cap-history-value').innerText(),'3h 12m');
+ // Folded (shared Fold): closed by default, the header row keeps the icon, the title and the total.
+ assert.equal(await historyFold.evaluate(e=>e.open),false,'the cap history starts closed');
+ assert.equal(await historyFold.getAttribute('data-section'),'dashboard/cap-history/genshin');
+ assert.equal(await historyFold.locator('summary .fold-title').innerText(),'At cap, 7 days');
+ assert.equal(await historyFold.locator('summary .fold-aside').innerText(),'3h 12m');
+ assert.equal(await historyFold.locator('summary .fold-count').count(),0,'a total, not a count');
+ assert.ok(await genshinHistory.locator('svg.cap-timeline').isHidden(),'the timeline waits inside the fold');
+ assert.ok((await historyFold.locator('summary').boundingBox()).height>=48,'the header row is a full touch target');
+ assert.equal(await page.evaluate(()=>localStorage.getItem('ahd-section:dashboard/cap-history/genshin')),null);
+ await historyFold.locator('summary').click();
+ await genshinHistory.locator('svg.cap-timeline').waitFor();
+ assert.equal(await historyFold.evaluate(e=>e.open),true);
+ assert.equal(await page.evaluate(()=>localStorage.getItem('ahd-section:dashboard/cap-history/genshin')),'open','the open state is remembered on this device');
+ // The header row is the native summary: Enter and Space toggle it too, and the state follows.
+ await historyFold.locator('summary').focus();await page.keyboard.press('Enter');
+ await page.waitForFunction(()=>localStorage.getItem('ahd-section:dashboard/cap-history/genshin')==='closed');
+ assert.equal(await historyFold.evaluate(e=>e.open),false,'Enter closes it');
+ await page.keyboard.press(' ');
+ await page.waitForFunction(()=>localStorage.getItem('ahd-section:dashboard/cap-history/genshin')==='open');
+ assert.equal(await historyFold.evaluate(e=>e.open),true,'Space opens it');
+ assert.ok(await historyFold.locator('summary').evaluate(e=>e===document.activeElement),'focus stays on the header row');
+ assert.deepEqual(errors,[]);
  assert.equal(await genshinHistory.locator('.cap-axis, .cap-legend').count(),0,'no axis or legend: the states differ by shape');
  assert.equal((await genshinHistory.locator('.cap-unknown').innerText()).trim(),'Unknown 2h 00m','unknown time is named when there is some');
  assert.deepEqual(await genshinHistory.locator('rect.cap-segment').evaluateAll(rects=>rects.map(rect=>[rect.dataset.state,rect.getAttribute('height')])),[['unknown','100%'],['below_cap','28%'],['at_cap','100%']],'recovering is a thin line; at cap and unknown fill the height');
@@ -716,7 +737,32 @@ try{
  assert.equal(await genshinHistory.locator('svg.cap-timeline').getAttribute('aria-hidden'),'true','the timeline is decorative; the sentence carries it');
  assert.equal(await genshinHistory.locator('p.visually-hidden').textContent(),'Resin was at its cap for 3h 12m in the last 7 days, recovering for 6d 18h, and unknown (no records) for 2h 00m.');
  assert.ok(await genshinHistory.evaluate(node=>{const box=node.getBoundingClientRect(),bar=node.querySelector('svg.cap-timeline').getBoundingClientRect();return bar.width>=box.width-1&&bar.height>=10;}),'the timeline spans the card');
- await starrail.locator('.cap-history').getByText('No history recorded yet.',{exact:true}).waitFor();
+ // The (?) help (shared HelpTip) names the shapes of the legend-free timeline.
+ const capHelp=genshinHistory.locator('.help'),capHelpButton=capHelp.locator('button.help-button'),capTip=capHelp.locator('.help-tip');
+ assert.equal(await capHelpButton.getAttribute('aria-label'),'Help: At cap, 7 days');
+ assert.equal(await capHelpButton.getAttribute('aria-expanded'),'false');
+ assert.equal(await capHelpButton.getAttribute('title'),null,'no native tooltip: touch screens cannot reach it');
+ assert.ok(await capHelpButton.evaluate(button=>{const r=button.getBoundingClientRect();return r.width>=44&&r.height>=44;}),'a 44px target');
+ assert.equal(await capTip.count(),0);
+ await capHelpButton.click();
+ await capTip.getByText('Time at the cap in the last 7 days. Tall bar: at cap; thin bar: recovering; stripes: no records.',{exact:true}).waitFor();
+ assert.equal(await capHelpButton.getAttribute('aria-expanded'),'true');
+ assert.equal(await capHelp.locator('[role=status]').getAttribute('id'),await capHelpButton.getAttribute('aria-controls'),'the text appears in the live region the button controls');
+ assert.ok(await capTip.evaluate(tip=>{const r=tip.getBoundingClientRect();return r.left>=7.5&&r.right<=document.documentElement.clientWidth-7.5;}),'the tip stays inside the viewport');
+ assert.ok(await capHelpButton.evaluate(button=>button===document.activeElement));
+ await page.keyboard.press('Escape');await capTip.waitFor({state:'detached'});
+ assert.equal(await capHelpButton.getAttribute('aria-expanded'),'false','Escape closes it');
+ assert.ok(await capHelpButton.evaluate(button=>button===document.activeElement),'and keeps focus on the button');
+ assert.equal(await historyFold.evaluate(e=>e.open),true,'Escape in the help leaves the fold open');
+ await capHelpButton.click();await capTip.waitFor();
+ await capHelpButton.click();await capTip.waitFor({state:'detached'});
+ await capHelpButton.click();await capTip.waitFor();
+ await page.locator('h1').click();await capTip.waitFor({state:'detached'});
+ assert.equal(await capHelpButton.getAttribute('aria-expanded'),'false','a press outside closes it');
+ assert.deepEqual(errors,[]);
+ // Nothing recorded yet: the empty state stays visible on one line, with nothing to fold.
+ await starrail.locator('.cap-history .cap-history-head').getByText('No history recorded yet.',{exact:true}).waitFor();
+ assert.equal(await starrail.locator('.cap-history details.fold').count(),0,'an empty state is not folded away');
  assert.equal(await starrail.locator('.cap-history svg.cap-timeline').count(),0,'nothing recorded draws no timeline');
  // While the new UID's endgame read is held, its section says it is loading.
  let releaseQueued,heldQueued=0;const queuedGate=new Promise(resolve=>{releaseQueued=resolve;});
@@ -779,8 +825,8 @@ try{
  assert.equal(await starrail.locator('.warning').count(),0);
  // With normal statuses again: a failed refresh keeps the shown history and says so; a missing endpoint hides it.
  historyMode='failed';await genshin.getByRole('button',{name:'Refresh',exact:true}).click();
- await genshin.locator('.cap-history').getByText('Could not refresh the cap history. The shown history may be out of date.',{exact:true}).waitFor();
- assert.equal(await genshin.locator('.cap-history-value').innerText(),'3h 12m');
+ await genshin.locator('.cap-history').getByText('Could not refresh the cap history (showing the last history)',{exact:true}).waitFor();
+ assert.equal(await genshin.locator('.cap-history .fold-aside').innerText(),'3h 12m');
  historyMode='missing';await genshin.getByRole('button',{name:'Refresh',exact:true}).click();
  await genshin.locator('.cap-history').waitFor({state:'detached'});
  // With no history shown, a failure only says that loading failed.
@@ -788,7 +834,7 @@ try{
  await genshin.locator('.cap-history').getByText('Could not load the cap history.',{exact:true}).waitFor();
  assert.ok(!(await genshin.locator('.cap-history').innerText()).includes('out of date'),'nothing shown is not called outdated');
  historyMode=null;await genshin.getByRole('button',{name:'Refresh',exact:true}).click();
- await genshin.locator('.cap-history-value').waitFor();
+ await genshin.locator('.cap-history .fold-aside').waitFor();
  await genshin.getByRole('switch').check();await idle();
  assert.deepEqual(rewardPatches.at(-1),{id:uid(20),enabled:true,local_time:'06:00'});
  assert.equal(rewardSettings[1].enabled,false,'automation PATCH cannot change other game');
@@ -844,7 +890,11 @@ try{
  assert.equal(await tile(genshin,'coin').locator('.tile-h .visually-hidden').textContent(),'洞天宝銭');
  assert.equal(await page.locator('#selected-genshin').inputValue(),uid(6),'language change preserves selected UID');
  assert.equal(await page.locator('#selected-starrail').inputValue(),uid(8));
+ // Each fold's first state, recorded in the same task that inserts it (before any paint).
+ await page.addInitScript(()=>{window.__ahdFoldFirst={};new MutationObserver(()=>{for(const fold of document.querySelectorAll('details.fold[data-section]'))if(!(fold.dataset.section in window.__ahdFoldFirst))window.__ahdFoldFirst[fold.dataset.section]=fold.open;}).observe(document,{childList:true,subtree:true});});
  await page.reload();await idle();
+ await genshin.locator('.cap-history details.fold[open] svg.cap-timeline').waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__ahdFoldFirst),{'dashboard/cap-history/genshin':true},'the remembered state is there from the first paint');
  assert.equal(await page.locator('html').getAttribute('data-theme'),'light','theme persists across reload (DOM only)');
  assert.equal(await page.locator('html').getAttribute('lang'),'ja');
  await openMenu();await drawer.getByRole('combobox',{name:'言語',exact:true}).selectOption('en');
@@ -2580,7 +2630,9 @@ try{
  assert.equal(await page.locator('html').getAttribute('lang'),'ja');
  assert.equal(counts.get('/openapi.json'),docsReads+2);
  assert.deepEqual([...counts].filter(([p])=>p.startsWith('/api/v1/')),apiBefore,'translated public docs still make no authenticated requests');
- assert.deepEqual(await page.evaluate(()=>Object.keys(localStorage).sort()),['ahd-language','ahd-theme'],'only non-sensitive preferences persist');
+ // Besides language and theme only the open/closed state of folded sections persists.
+ assert.deepEqual(await page.evaluate(()=>Object.keys(localStorage).filter(key=>!key.startsWith('ahd-section:')).sort()),['ahd-language','ahd-theme'],'only non-sensitive preferences persist');
+ assert.ok(await page.evaluate(()=>Object.keys(localStorage).filter(key=>key.startsWith('ahd-section:')).every(key=>['open','closed'].includes(localStorage.getItem(key)))),'a folded section stores only its state');
  stage='locale-default';
  // Without a saved language the first Japanese or English entry of navigator.languages decides (else English), and it is not saved.
  for(const [languages,expected] of [[['de-DE'],'en'],[['fr-FR','ja-JP'],'ja'],[['en-US','ja-JP'],'en']]){
