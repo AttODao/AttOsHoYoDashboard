@@ -43,6 +43,10 @@ async fn status(
         "verified_at":row.as_ref().and_then(|row|row.verified_at),
         // Only whether the Cookie carries the redemption credentials; never the values.
         "redemption_credentials":row.as_ref().is_some_and(|row| row.auth_status != "removed" && row.redemption_credentials),
+        // Only whether a stored stoken can renew the tokens after a rejection; never the value.
+        "renewal_credentials":row.as_ref().is_some_and(|row| row.auth_status != "removed" && row.renewal_credentials),
+        // HoYoverse refused the stored stoken: a new HoYoverse login (or Cookie) is the remedy.
+        "renewal_rejected":row.as_ref().is_some_and(|row| row.auth_status != "removed" && row.renewal_rejected_at.is_some()),
         "verification_available":true,
     })))
 }

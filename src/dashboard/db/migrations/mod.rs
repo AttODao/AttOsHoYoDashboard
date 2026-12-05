@@ -10,6 +10,7 @@ mod game_calendar_cache;
 mod game_challenge_cache;
 mod hoyolab_accounts;
 mod hoyolab_cookie_removal;
+mod hoyolab_renewal;
 mod initial_accounts;
 mod notifications;
 mod passkeys;
@@ -46,6 +47,7 @@ impl MigratorTrait for Migrator {
             Box::new(code_redemption::CodeRedemption),
             Box::new(redemption_no_game_account::RedemptionNoGameAccount),
             Box::new(redemption_bulk_source::RedemptionBulkSource),
+            Box::new(hoyolab_renewal::HoyolabRenewal),
         ]
     }
 }

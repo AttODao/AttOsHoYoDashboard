@@ -9,11 +9,12 @@ use crate::dashboard::{
         credentials::{CookieKey, Credentials},
         gateway::{DailyAward, DailyState, Gateway, SignState},
         store::CookieStore,
+        test_support::Renewals,
     },
 };
 use attoshoyodashboard::{
     game::GameKind,
-    hoyolab::{RecordAccount, Result as UpstreamResult},
+    hoyolab::{RecordAccount, RenewedTokens, Result as UpstreamResult},
     models::account::Account,
 };
 use chrono::{Duration, Utc};
@@ -39,6 +40,10 @@ pub(super) struct MockGateway {
     daily_calls: Arc<AtomicUsize>,
     sign_calls: Arc<AtomicUsize>,
     award_calls: Arc<AtomicUsize>,
+    /// Scripted token renewals; the minted tokens' identity echoes the Cookie's claim.
+    pub(super) renewals: Renewals,
+    /// The ltoken header of every daily GET and sign POST, in order (`daily:` / `sign:`).
+    requests: Arc<Mutex<Vec<String>>>,
 }
 
 impl MockGateway {
@@ -53,7 +58,13 @@ impl MockGateway {
             daily_calls: Arc::new(AtomicUsize::new(0)),
             sign_calls: Arc::new(AtomicUsize::new(0)),
             award_calls: Arc::new(AtomicUsize::new(0)),
+            renewals: Renewals::default(),
+            requests: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+    /// `daily:<ltoken header>` and `sign:<ltoken header>` for each request so far.
+    pub(super) fn requests(&self) -> Vec<String> {
+        self.requests.lock().unwrap().clone()
     }
     /// Serves a month's award list; without one the award GET fails like an upstream error.
     pub(super) fn with_awards(self, awards: &[(&str, i64)]) -> Self {
@@ -77,8 +88,8 @@ impl MockGateway {
 }
 
 impl Gateway for MockGateway {
-    async fn identity(&self, _: &Credentials) -> UpstreamResult<(String, String)> {
-        panic!("identity unused")
+    async fn identity(&self, cookie: &Credentials) -> UpstreamResult<(String, String)> {
+        Ok(self.renewals.identity(cookie))
     }
     async fn roles(&self, _: &Credentials) -> UpstreamResult<Vec<Account>> {
         panic!("roles unused")
@@ -102,16 +113,24 @@ impl Gateway for MockGateway {
     ) -> UpstreamResult<Value> {
         panic!("calendar unused")
     }
-    async fn daily(&self, _: &Credentials, _: GameKind) -> UpstreamResult<DailyState> {
+    async fn daily(&self, cookie: &Credentials, _: GameKind) -> UpstreamResult<DailyState> {
         self.daily_calls.fetch_add(1, Ordering::SeqCst);
+        self.requests
+            .lock()
+            .unwrap()
+            .push(format!("daily:{}", cookie.as_str()));
         self.daily
             .lock()
             .unwrap()
             .pop_front()
             .expect("unexpected daily call")
     }
-    async fn sign(&self, _: &Credentials, _: GameKind) -> UpstreamResult<SignState> {
+    async fn sign(&self, cookie: &Credentials, _: GameKind) -> UpstreamResult<SignState> {
         self.sign_calls.fetch_add(1, Ordering::SeqCst);
+        self.requests
+            .lock()
+            .unwrap()
+            .push(format!("sign:{}", cookie.as_str()));
         self.sign
             .lock()
             .unwrap()
@@ -130,6 +149,9 @@ impl Gateway for MockGateway {
                 icon: "https://act-webstatic.hoyoverse.com/synthetic.png".to_owned(),
             })
             .collect())
+    }
+    async fn renew(&self, _: &Credentials) -> UpstreamResult<RenewedTokens> {
+        self.renewals.renew()
     }
 }
 

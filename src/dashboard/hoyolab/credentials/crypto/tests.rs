@@ -202,3 +202,27 @@ fn redemption_credentials_are_sealed_with_the_same_binding_and_old_blobs_still_o
         None
     );
 }
+
+#[test]
+fn an_stoken_is_sealed_with_the_same_binding_and_older_blobs_open_without_it() {
+    let key = test_key(7);
+    let owner = Uuid::new_v4();
+    let cookie = Credentials::parse_submitted(
+        "ltoken_v2=fake-v2; ltuid_v2=42; ltmid_v2=mid_1; cookie_token_v2=fake-cookie-token; account_id_v2=42; stoken=v2_fake-stoken; mid=mid_1",
+    )
+    .unwrap();
+    let blob = key.seal(owner, Some("42"), &cookie).unwrap();
+    let opened = key.open(owner, Some("42"), &blob).unwrap();
+    assert!(opened.same_tokens(&cookie));
+    let renewal = opened.renewal_credentials().unwrap();
+    assert_eq!((renewal.stoken, renewal.mid), ("v2_fake-stoken", "mid_1"));
+    // The plaintext stoken is not in the blob, and the binding covers it.
+    assert!(!blob.windows(14).any(|window| window == b"v2_fake-stoken"));
+    assert!(key.open(Uuid::new_v4(), Some("42"), &blob).is_err());
+    assert!(key.open(owner, Some("43"), &blob).is_err());
+    assert!(key.open(owner, None, &blob).is_err());
+    // A blob sealed before stokens existed opens without one.
+    let plain = Credentials::parse("ltoken_v2=fake-v2; ltuid_v2=42; ltmid_v2=mid_1").unwrap();
+    let old = key.seal(owner, Some("42"), &plain).unwrap();
+    assert!(!key.open(owner, Some("42"), &old).unwrap().has_renewal());
+}

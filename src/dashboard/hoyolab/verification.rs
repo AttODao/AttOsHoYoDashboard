@@ -1,5 +1,10 @@
 //! Fresh upstream identity consistency and role synchronization; claims alone are not proof.
-use super::{credentials::Credentials, gateway::Gateway, store::CookieStore};
+use super::{
+    credentials::Credentials,
+    gateway::{self, Gateway},
+    renewal::{RenewalTarget, Trigger},
+    store::CookieStore,
+};
 use crate::dashboard::{
     auth::{accounts::record, sessions::Identity},
     db::entities::{game_account, hoyolab_account, reward_guard, reward_setting},
@@ -31,8 +36,27 @@ impl<G: Gateway> CookieStore<G> {
         )?;
         tx.commit().await?;
         // The same Cookie again: a redemption pause stays until the owner acts.
-        self.accept_verified(actor, &cookie, row.hoyolab_uid.as_deref(), false)
-            .await
+        let result = self
+            .accept_verified(actor, &cookie, row.hoyolab_uid.as_deref(), false)
+            .await;
+        // Rejected stored tokens of a verified binding: renew once and verify the fresh ones.
+        match result {
+            Err(Error::Upstream(error))
+                if gateway::cookie_invalid(&error) && row.hoyolab_uid.is_some() =>
+            {
+                match self
+                    .renew(RenewalTarget::of(&row), &cookie, Trigger::Read)
+                    .await
+                {
+                    Some(fresh) => {
+                        self.accept_verified(actor, &fresh, row.hoyolab_uid.as_deref(), false)
+                            .await
+                    }
+                    None => Err(Error::Upstream(error)),
+                }
+            }
+            other => other,
+        }
     }
 
     /// `submitted` is true when `cookie` is a newly submitted Cookie (which ends a
@@ -96,6 +120,11 @@ impl<G: Gateway> CookieStore<G> {
         // ends only with a newly submitted Cookie.
         let redeemable = cookie.redemption().is_some();
         row.redemption_credentials = Set(redeemable);
+        row.renewal_credentials = Set(cookie.has_renewal());
+        // A refused stoken stays on record until new credentials are submitted.
+        if submitted {
+            row.renewal_rejected_at = Set(None);
+        }
         let row = row.update(&tx).await.map_err(|e| {
             if matches!(e.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) {
                 Error::Forbidden
@@ -164,8 +193,16 @@ impl<G: Gateway> CookieStore<G> {
     }
     pub(in crate::dashboard) async fn sync(&self, actor: &Identity) -> Result<()> {
         let _operation = self.operations.acquire(actor.user.id).await;
-        let (row, cookie) = self.ready_link(actor).await?;
-        let roles = self.gateway.roles(&cookie).await.map_err(Error::from)?;
+        let (row, mut cookie) = self.ready_link(actor).await?;
+        let roles = self
+            .renewing(
+                RenewalTarget::of(&row),
+                &mut cookie,
+                Trigger::Read,
+                |cookie| async move { self.gateway.roles(&cookie).await },
+            )
+            .await
+            .map_err(Error::from)?;
         validate_roles(&roles)?;
         let tx = self.db.begin().await?;
         self.actor_locked(&tx, actor).await?;

@@ -25,6 +25,12 @@ pub struct Model {
     /// cleared by a Cookie update or an explicit retry.
     pub redemption_action: Option<String>,
     pub redemption_action_at: Option<DateTimeUtc>,
+    /// Whether the sealed credentials carry an `stoken` that renews the tokens after a
+    /// rejection (never the value).
+    pub renewal_credentials: bool,
+    /// When HoYoverse last refused the stored `stoken` (which was then dropped); cleared by
+    /// a Cookie update. The remedy is a new HoYoverse login.
+    pub renewal_rejected_at: Option<DateTimeUtc>,
 }
 
 impl Model {

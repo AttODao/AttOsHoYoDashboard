@@ -49,6 +49,7 @@ const ENDED_STATES: [&str; 6] = [
 ];
 const APP_DEVICES: &str = "SELECT CASE WHEN push_subscription IS NULL THEN 'poll' ELSE 'push' END AS label, count(*) AS n FROM app_devices GROUP BY 1";
 const CODES: &str = "SELECT game_kind || ':' || CASE WHEN listed THEN 'listed' ELSE 'unlisted' END AS label, count(*) AS n FROM redemption_codes GROUP BY 1";
+const RENEWAL_LINKS: &str = "SELECT count(*) AS n FROM hoyolab_accounts WHERE renewal_credentials AND auth_status <> 'removed'";
 const LEDGER: &str = "SELECT state AS label, count(*) AS n FROM redemption_ledger GROUP BY 1";
 const ENDED_24H: &str = "SELECT state AS label, count(*) AS n FROM reward_runs WHERE ended_at >= now() - interval '24 hours' GROUP BY 1";
 
@@ -138,6 +139,7 @@ pub(super) async fn metrics(
             "ahd_app_push_requests_total{{outcome=\"{outcome}\"}} {count}"
         );
     }
+    renewals(&app, &mut out).await?;
     codes(&app, &mut out).await?;
     Ok((
         [(
@@ -146,6 +148,39 @@ pub(super) async fn metrics(
         )],
         out,
     ))
+}
+
+/// Token renewals from a stored stoken, and how many links can renew.
+async fn renewals(app: &App, out: &mut String) -> Result<()> {
+    let _ = writeln!(
+        out,
+        "# HELP ahd_hoyolab_token_renewals_total Token renewals from a stored stoken since start, by trigger and outcome (stoken_rejected: HoYoverse refused the stoken, which was dropped).\n# TYPE ahd_hoyolab_token_renewals_total counter"
+    );
+    let counts = app
+        .cookies
+        .as_ref()
+        .map(|store| store.renewals.counts())
+        .unwrap_or_else(|| crate::dashboard::hoyolab::renewal::RenewalStats::default().counts());
+    for (trigger, outcome, count) in counts {
+        let _ = writeln!(
+            out,
+            "ahd_hoyolab_token_renewals_total{{trigger=\"{trigger}\",outcome=\"{outcome}\"}} {count}"
+        );
+    }
+    let row = app
+        .accounts
+        .db
+        .query_one_raw(Statement::from_string(DbBackend::Postgres, RENEWAL_LINKS))
+        .await?;
+    let count: i64 = match row {
+        Some(row) => row.try_get("", "n")?,
+        None => 0,
+    };
+    let _ = writeln!(
+        out,
+        "# HELP ahd_hoyolab_renewal_links HoYoLAB links whose stored credentials carry an stoken that can renew them.\n# TYPE ahd_hoyolab_renewal_links gauge\nahd_hoyolab_renewal_links {count}"
+    );
+    Ok(())
 }
 
 /// Redemption-code catalogue size, fetch outcomes, rejected rows and announcements.

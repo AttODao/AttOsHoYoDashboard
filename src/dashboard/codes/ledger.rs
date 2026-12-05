@@ -227,6 +227,35 @@ pub(super) async fn record(
     Ok(())
 }
 
+/// Puts an admitted row (`sending`) back to `pending` after a rejected-token answer whose
+/// tokens were then renewed: HoYoLAB did not process the code, so it goes through the
+/// normal admission once more. The retcode is kept. False when the row is no longer
+/// `sending` (recovered as `unknown` meanwhile): it is then never resent.
+pub(super) async fn release(
+    db: &DatabaseConnection,
+    answered: &Answered<'_>,
+    retcode: Option<i64>,
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    let result = redemption_ledger::Entity::update_many()
+        .col_expr(redemption_ledger::Column::State, Expr::value(PENDING))
+        .col_expr(
+            redemption_ledger::Column::Retcode,
+            Expr::value(retcode.and_then(|code| i32::try_from(code).ok())),
+        )
+        .col_expr(
+            redemption_ledger::Column::NextAttemptAt,
+            Expr::value(Option::<DateTime<Utc>>::None),
+        )
+        .col_expr(redemption_ledger::Column::UpdatedAt, Expr::value(now))
+        .filter(redemption_ledger::Column::GameAccountId.eq(answered.game_account))
+        .filter(redemption_ledger::Column::Code.eq(answered.code))
+        .filter(redemption_ledger::Column::State.eq(SENDING))
+        .exec(db)
+        .await?;
+    Ok(result.rows_affected == 1)
+}
+
 /// Marks `code` of `game_kind` dead for every user and settles the rows still waiting for
 /// it. A later listing by the source never reopens it: codes are not reused.
 pub(super) async fn reject_in(

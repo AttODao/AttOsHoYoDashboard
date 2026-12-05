@@ -3,6 +3,7 @@ use super::{
     credentials::{CookieKey, Credentials},
     gateway::{Gateway, LiveGateway},
     operations::Operations,
+    renewal::RenewalStats,
 };
 use crate::dashboard::{
     auth::{
@@ -37,6 +38,8 @@ pub(in crate::dashboard) struct CookieStore<G: Gateway = LiveGateway> {
     pub(in crate::dashboard) tuning: Tuning,
     pub(super) key: Arc<CookieKey>,
     pub(super) closing: AtomicBool,
+    /// Token renewals since start (`/metrics`).
+    pub(in crate::dashboard) renewals: RenewalStats,
 }
 impl CookieStore<LiveGateway> {
     pub(in crate::dashboard) fn new(db: DatabaseConnection, key: Arc<CookieKey>) -> Self {
@@ -50,6 +53,7 @@ impl CookieStore<LiveGateway> {
             ),
             tuning: Tuning::default(),
             closing: AtomicBool::new(false),
+            renewals: RenewalStats::default(),
         }
     }
 }
@@ -162,6 +166,7 @@ impl<G: Gateway> CookieStore<G> {
             timezone: ScheduleZone::Fixed(FixedOffset::east_opt(9 * 3600).unwrap()),
             tuning: Tuning::default(),
             closing: AtomicBool::new(false),
+            renewals: RenewalStats::default(),
         }
     }
 
@@ -230,6 +235,8 @@ impl<G: Gateway> CookieStore<G> {
             row.redemption_credentials = Set(cookie.redemption().is_some());
             row.redemption_action = Set(None);
             row.redemption_action_at = Set(None);
+            row.renewal_credentials = Set(cookie.has_renewal());
+            row.renewal_rejected_at = Set(None);
             row.update(&tx).await?;
         } else {
             hoyolab_account::ActiveModel {
@@ -245,6 +252,8 @@ impl<G: Gateway> CookieStore<G> {
                 redemption_credentials: Set(cookie.redemption().is_some()),
                 redemption_action: Set(None),
                 redemption_action_at: Set(None),
+                renewal_credentials: Set(cookie.has_renewal()),
+                renewal_rejected_at: Set(None),
             }
             .insert(&tx)
             .await?;
@@ -295,6 +304,9 @@ impl<G: Gateway> CookieStore<G> {
             row.redemption_credentials = Set(false);
             row.redemption_action = Set(None);
             row.redemption_action_at = Set(None);
+            // The stoken goes with the Cookie.
+            row.renewal_credentials = Set(false);
+            row.renewal_rejected_at = Set(None);
             row.update(&tx).await?;
             reward_setting::Entity::update_many()
                 .col_expr(reward_setting::Column::Enabled, Expr::value(false))

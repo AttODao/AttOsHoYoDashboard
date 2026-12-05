@@ -5,7 +5,10 @@ use super::{
 use crate::dashboard::{
     db::entities::{hoyolab_account, reward_attempt, reward_guard, reward_run, reward_setting},
     error::{Error, Result},
-    hoyolab::gateway::{self, Gateway, SignState},
+    hoyolab::{
+        gateway::{self, Gateway, SignState},
+        renewal::Trigger,
+    },
     rewards::guard,
 };
 use attoshoyodashboard::game::GameKind;
@@ -18,14 +21,24 @@ impl<G: Gateway> Rewards<G> {
         let owner = self.run_owner(run_id).await?;
         let _operation = self.store.operations.acquire(owner).await;
         let prepared = self.prepare_attempt(run_id).await?;
-        let Some(prepared) = prepared else {
+        let Some(mut prepared) = prepared else {
             return Ok(());
         };
         let game = gateway::game(&prepared.setting.game_kind)?;
         if prepared.confirmation_only {
             return self.confirm_only(prepared, game).await;
         }
-        match self.store.gateway.daily(&prepared.cookie, game).await {
+        // A GET before any POST: a rejection renews the tokens and asks once more.
+        let daily = self
+            .store
+            .renewing(
+                prepared.renewal_target(),
+                &mut prepared.cookie,
+                Trigger::Checkin,
+                |cookie| async move { self.store.gateway.daily(&cookie, game).await },
+            )
+            .await;
+        match daily {
             Ok(state) if state.is_sign => {
                 // Signed today: any stale uncertainty from an earlier reward day is resolved.
                 let finish = Finish::done("already_claimed", "confirmed", true).observed(state);
@@ -124,6 +137,7 @@ impl<G: Gateway> Rewards<G> {
         let run = run_row.update(&tx).await?;
         tx.commit().await?;
         Ok(Some(PreparedAttempt {
+            owner,
             run,
             setting,
             attempt,
@@ -141,7 +155,7 @@ impl<G: Gateway> Rewards<G> {
 
     pub(super) async fn send_after_admission(
         &self,
-        prepared: PreparedAttempt,
+        mut prepared: PreparedAttempt,
         game: GameKind,
     ) -> Result<()> {
         if self.store.is_closing() {
@@ -159,19 +173,62 @@ impl<G: Gateway> Rewards<G> {
                     .await
             }
             Ok(_) => self.confirm_only(prepared, game).await,
-            Err(error) => match self.store.gateway.daily(&prepared.cookie, game).await {
-                Ok(state) if state.is_sign => {
-                    let finish = Finish::done("success", "may_have_sent", true).observed(state);
-                    self.finish_attempt(prepared, finish).await
+            Err(error) => {
+                // The guard already records that this POST may have happened, and a
+                // rejection does not prove otherwise: the tokens are renewed for the
+                // confirming GET (and the next attempt), the POST is never sent again.
+                let renewed = if gateway::cookie_invalid(&error) {
+                    match self
+                        .store
+                        .renew(
+                            prepared.renewal_target(),
+                            &prepared.cookie,
+                            Trigger::Checkin,
+                        )
+                        .await
+                    {
+                        Some(fresh) => {
+                            prepared.cookie = fresh;
+                            true
+                        }
+                        None => false,
+                    }
+                } else {
+                    false
+                };
+                match self.store.gateway.daily(&prepared.cookie, game).await {
+                    Ok(state) if state.is_sign => {
+                        let finish = Finish::done("success", "may_have_sent", true).observed(state);
+                        self.finish_attempt(prepared, finish).await
+                    }
+                    // The fresh tokens are rejected too: as without renewal.
+                    Err(again) if renewed && gateway::cookie_invalid(&again) => {
+                        self.finish_post_error(prepared, error).await
+                    }
+                    // Working tokens now, but the POST's outcome is still unknown.
+                    _ if renewed => {
+                        let code = gateway::error_code(&error);
+                        self.finish_attempt(prepared, Finish::unknown_code(code))
+                            .await
+                    }
+                    _ => self.finish_post_error(prepared, error).await,
                 }
-                _ => self.finish_post_error(prepared, error).await,
-            },
+            }
         }
     }
 
     /// GET-only confirmation after a POST that may have happened; never sends POST.
-    async fn confirm_only(&self, prepared: PreparedAttempt, game: GameKind) -> Result<()> {
-        match self.store.gateway.daily(&prepared.cookie, game).await {
+    async fn confirm_only(&self, mut prepared: PreparedAttempt, game: GameKind) -> Result<()> {
+        let daily = self
+            .store
+            .renewing(
+                prepared.renewal_target(),
+                &mut prepared.cookie,
+                Trigger::Checkin,
+                |cookie| async move { self.store.gateway.daily(&cookie, game).await },
+            )
+            .await;
+        match daily {
             Ok(state) if state.is_sign => {
                 // GET shows today's reward is claimed, so no further POST can duplicate it.
                 let finish = Finish::done("success", "confirmed", true).observed(state);

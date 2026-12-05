@@ -15,7 +15,7 @@ async fn cookie_setup_routes_store_pending_without_returning_credentials_or_clai
     assert_eq!(initial.status(), StatusCode::OK);
     assert_eq!(
         body(initial).await,
-        json!({"status":"not_configured","setup_complete":false,"updated_at":null,"id":null,"hoyolab_uid":null,"verified_at":null,"verification_available":true,"redemption_credentials":false})
+        json!({"status":"not_configured","setup_complete":false,"updated_at":null,"id":null,"hoyolab_uid":null,"verified_at":null,"verification_available":true,"redemption_credentials":false,"renewal_credentials":false,"renewal_rejected":false})
     );
     let response = call(
         &app,
@@ -44,12 +44,38 @@ async fn cookie_setup_routes_store_pending_without_returning_credentials_or_clai
     assert_eq!(data["status"], "pending_verification");
     assert_eq!(data["setup_complete"], false);
     assert!(data["updated_at"].is_string());
-    assert_eq!(data.as_object().unwrap().len(), 8);
+    assert_eq!(data.as_object().unwrap().len(), 10);
     assert!(data["id"].is_string());
     assert!(data["hoyolab_uid"].is_null());
     assert!(data["verified_at"].is_null());
     assert_eq!(data["verification_available"], true);
     assert!(!data.to_string().contains("synthetic-private-token"));
+    assert_eq!(data["renewal_credentials"], false);
+    // A Cookie with an stoken reports only that renewal is possible, never the value.
+    let response = call(
+        &app,
+        request(
+            "PUT",
+            "/api/v1/me/hoyolab/cookie",
+            Some(&session),
+            Some(json!({
+                "cookie":"ltuid_v2=123; ltoken_v2=synthetic-private-token; ltmid_v2=synthetic-mid; stoken=v2_synthetic-private-stoken; mid=synthetic-mid"
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let data = body(
+        call(
+            &app,
+            request("GET", "/api/v1/me/hoyolab", Some(&session), None),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(data["renewal_credentials"], true);
+    assert_eq!(data["renewal_rejected"], false);
+    assert!(!data.to_string().contains("synthetic-private-stoken"));
     // Removing an unverified Cookie returns the link to "not configured".
     let response = call(
         &app,

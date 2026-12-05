@@ -311,8 +311,18 @@ async fn administrators_stop_the_feature_and_set_the_interval() {
         "ahd_codes_fetches_total{game=\"starrail\",outcome=\"invalid_payload\"} 0",
         "ahd_codes_rejected_rows_total{game=\"starrail\"} 0",
         "ahd_codes_announcements_total 0",
+        "ahd_hoyolab_renewal_links 0",
     ] {
         assert!(text.lines().any(|candidate| candidate == line), "{line}");
+    }
+    // Every token-renewal series is reported from the start.
+    for trigger in ["redemption", "read", "checkin"] {
+        for outcome in ["renewed", "stoken_rejected", "failed"] {
+            let line = format!(
+                "ahd_hoyolab_token_renewals_total{{trigger=\"{trigger}\",outcome=\"{outcome}\"}} 0"
+            );
+            assert!(text.lines().any(|candidate| candidate == line), "{line}");
+        }
     }
 }
 

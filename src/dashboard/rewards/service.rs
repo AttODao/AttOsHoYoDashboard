@@ -66,7 +66,7 @@ impl<G: Gateway> Rewards<G> {
     pub(in crate::dashboard) async fn list(&self, actor: &Identity) -> Result<Vec<RewardView>> {
         let _operation = self.store.operations.acquire(actor.user.id).await;
         let now = Utc::now();
-        let (link, cookie) = self.store.ready_link(actor).await?;
+        let (link, mut cookie) = self.store.ready_link(actor).await?;
         let settings = reward_setting::Entity::find()
             .filter(reward_setting::Column::HoyolabAccountId.eq(link.id))
             .order_by_asc(reward_setting::Column::GameKind)
@@ -86,7 +86,7 @@ impl<G: Gateway> Rewards<G> {
             } else {
                 let game = gateway::game(&setting.game_kind)?;
                 Some(
-                    self.refresh_cache(actor, &link, &cookie, setting.id, game, cache.as_ref())
+                    self.refresh_cache(actor, &link, &mut cookie, setting.id, game, cache.as_ref())
                         .await?,
                 )
             };

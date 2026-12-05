@@ -675,6 +675,10 @@ async fn cookie_failures_reach_the_app_once_per_credential_version() {
     assert_eq!(entries[0].tag, format!("cookie:{}:1", broken.id));
     assert_eq!(entries[0].url, "/settings/link");
     assert_eq!(entries[0].title, "HoYoLABのCookieが使えなくなりました");
+    assert_eq!(
+        entries[0].body,
+        "HoYoLAB連携から新しいCookieを登録してください。自動受け取りと状態取得は止まっています。"
+    );
     assert!(inbox(db, muted.user.id).await.is_empty());
     assert_eq!(delivered_keys(db, muted.user.id).await.len(), 1);
 }
@@ -979,4 +983,33 @@ async fn failed_regular_refreshes_wait_for_the_status_interval() {
         .unwrap();
     assert_eq!(upstream.calls("800000001"), 2);
     assert!(inbox(db, owner.user.id).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_stoken_makes_the_cookie_notice_ask_for_a_new_hoyoverse_login() {
+    let Fixture {
+        fixture,
+        notifications,
+        notifier,
+    } = fixture().await;
+    let db = &fixture.db;
+    let owner = ready_identity(db, "owner").await;
+    notifications.register_app_device(&owner).await.unwrap();
+    let broken = link(db, owner.user.id, "cookie_invalid").await;
+    let mut row: hoyolab_account::ActiveModel = broken.into();
+    row.renewal_rejected_at = Set(Some(Utc::now()));
+    row.update(db).await.unwrap();
+    notifier.tick(Utc::now(), None).await.unwrap();
+    let entries = inbox(db, owner.user.id).await;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].kind, "cookie_invalid");
+    assert!(entries[0].body.contains("HoYoverse"), "{}", entries[0].body);
+    assert!(entries[0].body.contains("stoken"), "{}", entries[0].body);
+    assert!(
+        entries[0]
+            .body
+            .ends_with("自動受け取りと状態取得は止まっています。"),
+        "{}",
+        entries[0].body
+    );
 }
