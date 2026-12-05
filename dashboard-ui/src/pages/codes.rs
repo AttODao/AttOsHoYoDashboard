@@ -38,16 +38,18 @@ pub(super) fn CodesPage(state: Signal<AppState>) -> Element {
     let unlinked = read.codes_unlinked;
     drop(read);
     rsx! {
-        section { class: "panel page-stack codes-page",
+        // Notices and the list status across the row, a card per game side by side, then
+        // code entry and the history across the whole row.
+        div { class: "settings-grid codes-page",
             h2 { {ui.text("codes.tab")} }
             if failed {
-                LoadError { state, message: ui.text("codes.load_failed") }
+                div { class: "wide", LoadError { state, message: ui.text("codes.load_failed") } }
             } else if unlinked {
-                NoLink { state }
+                section { class: "panel wide", NoLink { state } }
             } else if let (Some(settings), Some(catalogue), Some(redemption)) = loaded {
                 CodesBody { state, settings, catalogue, redemption }
             } else {
-                Skeleton { label: ui.text("codes.loading"), rows: 4 }
+                section { class: "panel wide", Skeleton { label: ui.text("codes.loading"), rows: 4 } }
             }
         }
     }
@@ -120,14 +122,14 @@ fn CodesBody(
     }));
     rsx! {
         if stopped {
-            div { class: "notice with-icon", role: "status",
+            div { class: "notice with-icon wide", role: "status",
                 Glyph { icon: Icon::Ban }
                 div { class: "notice-body",
                     strong { {ui.text("codes.admin_stopped_title")} }
                 }
             }
         } else if !credentials {
-            div { class: "notice with-icon", role: "status", id: "codes-cookie-notice",
+            div { class: "notice with-icon wide", role: "status", id: "codes-cookie-notice",
                 Glyph { icon: Icon::Link }
                 div { class: "notice-body",
                     strong { {ui.text("codes.cookie_reregister_title")} }
@@ -143,7 +145,7 @@ fn CodesBody(
         }
         match action.as_deref() {
             Some("cookie_invalid") if renewal_failed => rsx! {
-                div { class: "warning with-icon notice error", role: "alert", id: "codes-action",
+                div { class: "warning with-icon notice error wide", role: "alert", id: "codes-action",
                     Glyph { icon: Icon::Failed }
                     div { class: "notice-body",
                         strong { {ui.text("codes.action_renewal_title")} }
@@ -162,7 +164,7 @@ fn CodesBody(
                 }
             },
             Some("cookie_invalid") => rsx! {
-                div { class: "warning with-icon notice error", role: "alert", id: "codes-action",
+                div { class: "warning with-icon notice error wide", role: "alert", id: "codes-action",
                     Glyph { icon: Icon::Failed }
                     div { class: "notice-body",
                         strong { {ui.text("codes.action_cookie_title")} }
@@ -186,7 +188,7 @@ fn CodesBody(
                 }
             },
             Some(_) => rsx! {
-                div { class: "warning with-icon notice warn", role: "alert", id: "codes-action",
+                div { class: "warning with-icon notice warn wide", role: "alert", id: "codes-action",
                     Glyph { icon: Icon::Warning }
                     div { class: "notice-body",
                         strong { {ui.text("codes.action_captcha_title")} }
@@ -204,7 +206,7 @@ fn CodesBody(
             },
             None => rsx! {},
         }
-        div { class: "catalogue-row",
+        div { class: "catalogue-row wide",
             if !stopped { CatalogueLine { catalogue: catalogue.clone() } }
             HelpTip { id: "codes-about", label: ui.text("codes.about_title"),
                 {ui.text("codes.about_source")}
@@ -212,9 +214,8 @@ fn CodesBody(
                 {ui.text("codes.about_modes")}
             }
         }
-        div { class: "form-grid",
             for game in games.clone() {
-                div { key: "{game}", class: "form-stack reward-card {game}",
+                section { key: "{game}", class: "panel form-stack reward-card {game}",
                     div { class: "game-head",
                         h3 { class: "icon-title",
                             if let Some(mark) = Icon::game_mark(game) { Glyph { icon: mark } }
@@ -230,11 +231,8 @@ fn CodesBody(
                     }
                 }
             }
-        }
-        hr { class: "divider" }
         ManualEntry { state, settings: settings.clone(), games, stopped, credentials, action: action.is_some(), pending: redemption.pending, bulk: redemption.bulk.clone() }
-        hr { class: "divider" }
-        History { state, rows: rows.clone() }
+        section { class: "panel wide", History { state, rows: rows.clone() } }
     }
 }
 
@@ -418,11 +416,9 @@ fn ManualEntry(
         .collect();
     let blocked = blocked_reason(stopped, credentials, action);
     let disabled = blocked.is_some();
-    let described = if invalid() {
-        "codes-manual-hint codes-manual-error"
-    } else {
-        "codes-manual-hint"
-    };
+    // The format rule shows only once a code was refused (as the error); the placeholder
+    // shows what a code looks like.
+    let described = (invalid() && !disabled).then_some("codes-manual-error");
     let redeem_blocked = if stopped {
         Some("codes.manual_blocked_admin")
     } else if !credentials {
@@ -458,7 +454,7 @@ fn ManualEntry(
         });
     };
     rsx! {
-        section { class: "page-stack", "aria-labelledby": "codes-manual-title",
+        section { class: "panel page-stack wide", "aria-labelledby": "codes-manual-title",
             h3 { id: "codes-manual-title", {ui.text("codes.manual_title")} }
             form { class: "manual-form", novalidate: true,
                 onsubmit: move |event| { event.prevent_default(); if !disabled { submit(); } },
@@ -501,16 +497,18 @@ fn ManualEntry(
                     aria_describedby: blocked.map(|_| "codes-manual-blocked"),
                     {ui.text("codes.manual_submit")}
                 }
-                div { class: "manual-notes",
-                    p { id: "codes-manual-hint", class: "field-hint", {ui.text("codes.manual_hint")} }
-                    if invalid() && !disabled {
-                        p { id: "codes-manual-error", class: "field-error", {ui.text("codes.manual_error_format")} }
-                    }
-                    if let Some(reason) = blocked {
-                        p { id: "codes-manual-blocked", class: "field-hint", {ui.text(reason)} }
+                if (invalid() && !disabled) || blocked.is_some() {
+                    div { class: "manual-notes",
+                        if invalid() && !disabled {
+                            p { id: "codes-manual-error", class: "field-error", {ui.text("codes.manual_error_format")} }
+                        }
+                        if let Some(reason) = blocked {
+                            p { id: "codes-manual-blocked", class: "field-hint", {ui.text(reason)} }
+                        }
                     }
                 }
             }
+            div { class: "code-actions",
             div { class: "redeem-now",
                 Button { id: "codes-redeem-now", variant: ButtonVariant::Secondary, r#type: "button",
                     disabled: redeem_blocked.is_some(), aria_describedby: redeem_blocked.map(|_| "codes-redeem-now-hint"),
@@ -525,6 +523,7 @@ fn ManualEntry(
                 }
             }
             BulkRedeem { state, candidates: bulk, stopped, credentials, action }
+            }
         }
     }
 }
@@ -714,7 +713,7 @@ fn History(state: Signal<AppState>, rows: Vec<CodeRow>) -> Element {
     };
     if total == 0 {
         return rsx! {
-            section { class: "page-stack",
+            div { class: "page-stack",
                 div { class: "row",
                     h3 { {ui.text("codes.history_title")} }
                     {tools}

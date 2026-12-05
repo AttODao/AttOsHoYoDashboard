@@ -216,11 +216,6 @@ impl Flow {
         )
     }
 
-    /// Whether the optional-steps note belongs under the progress list.
-    pub(crate) fn optional_note(&self) -> bool {
-        self.step == Step::Account && !self.captcha_seen && !self.email_seen
-    }
-
     /// A waiting attempt becomes its step; `none` means the attempt is gone.
     fn waiting(&mut self, attempt: Attempt) {
         match attempt.state.as_str() {
@@ -583,7 +578,6 @@ mod tests {
     #[test]
     fn the_progress_lists_only_the_steps_hoyoverse_asked_for() {
         let mut flow = Flow::start();
-        assert!(flow.optional_note());
         assert_eq!(
             flow.marks().unwrap(),
             vec![
@@ -592,7 +586,6 @@ mod tests {
             ]
         );
         flow.answered(Answer::Attempt(Box::new(attempt("captcha_required"))));
-        assert!(!flow.optional_note());
         assert_eq!(flow.captcha_round, 1);
         flow.answered(Answer::Attempt(Box::new(attempt("captcha_required"))));
         assert_eq!(flow.captcha_round, 2, "a new check starts a new widget");

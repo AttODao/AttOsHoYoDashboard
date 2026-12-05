@@ -309,3 +309,27 @@ span.status{gap:6px}span.status svg{width:14px;height:14px;stroke-width:2.2}
 .login-steps{margin:0}.step-optional{margin-top:-8px}.privacy-note{display:flex;gap:10px;align-items:flex-start;margin:0;color:var(--text);font-size:14px;line-height:1.7}.privacy-note>svg{flex:none;margin-top:3px;color:var(--cyan)}.icon-hint{display:flex;gap:8px;align-items:flex-start}.icon-hint>svg{flex:none;width:18px;height:18px;margin-top:3px}.login-busy{color:var(--muted);font-size:14px;margin:0}.renewal-section button[aria-disabled=true]{cursor:progress}
 .captcha-box{display:grid;place-items:center;align-content:center;gap:8px;min-height:120px;padding:16px;border:1px solid var(--line);border-radius:12px;text-align:center}.captcha-box .state-line{margin:0}.code-input{max-width:12ch;font-size:24px;letter-spacing:.3em;font-variant-numeric:tabular-nums}.bonus-attention .button-row{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 0}
 @media(max-width:600px){.login-steps{gap:8px}.login-steps .setup-step:not(.current) .step-label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}.login-steps .setup-step+.setup-step::before{width:16px}}
+/* Settings and admin cards (UI declutter wave 3): one column on phones, two from 768px, three at 1200px where the cards are short (.three). Wide cards (lists, forms with a row of fields, the HoYoverse login while it runs) take the whole row. */
+.settings-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:stretch}.settings-grid>*{min-width:0;margin:0;align-content:start}.settings-grid>.wide{grid-column:1/-1}
+@media(min-width:768px){.settings-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(min-width:1200px){.settings-grid.three{grid-template-columns:repeat(3,minmax(0,1fr))}.settings-grid.three>.wide-3{grid-column:1/-1}.settings-grid.three>.wide-3 .form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.settings-grid>.panel,.settings-grid>[data-slot=card]{padding:20px}.settings-grid .panel.page-stack,.settings-grid>[data-slot=card]>[data-slot=card-content]{gap:16px}
+.settings-grid .panel h3,.card-head h3{margin:0;font-size:17px}.settings-grid>.panel>h3{margin-bottom:12px}.settings-grid .page-stack>h3,.settings-grid .panel>.card-head{margin:0}.settings-grid .panel>.card-head:not(:last-child){margin-bottom:12px}.settings-grid .page-stack>.card-head{margin-bottom:0}
+.settings-grid [data-slot=card-title],.settings-grid>.panel>h2{font-size:17px}.settings-grid>.panel>h2{margin:0}.settings-grid>[data-slot=card]{gap:12px}
+.card-head{display:flex;align-items:center;gap:8px;min-width:0}.legend-help{display:flex;align-items:center;gap:8px}
+.settings-grid>:not(.wide) .form-grid{grid-template-columns:minmax(0,1fr);gap:16px}.settings-grid .form-grid{gap:16px}
+.settings-grid .auth-submit{margin-top:16px}.settings-grid .item-list{margin:0}.settings-grid .divider{margin:16px 0}.settings-grid .metric-list{gap:12px 20px}
+.settings-grid .notice{margin:0}.settings-grid .page-stack>.field,.settings-grid .inline-form .field{margin:0}
+/* The account list: one small card per UID. */
+.account-card h3{display:flex;align-items:center;gap:8px;margin:0 0 4px;font-size:17px}.account-card p{margin:0}.account-card .checkbox-row{margin-top:8px}
+/* Notifications: the choices list fills the wide card in columns. */
+.settings-grid .event-list{gap:0 24px}@media(min-width:768px){.settings-grid .event-list{grid-template-columns:repeat(auto-fill,minmax(20rem,1fr))}}
+.settings-actions{display:flex;flex-wrap:wrap;gap:12px}
+/* Codes: the code input takes the free width; the two redeem buttons share a row from 768px. */
+.manual-form .code-input{max-width:none;width:100%;font-size:inherit}
+.code-actions{display:grid;gap:12px}.code-actions>.redeem-now{align-items:flex-start;flex-direction:column;gap:4px}
+@media(min-width:768px){.code-actions{grid-template-columns:repeat(2,minmax(0,max-content));gap:12px 16px}}
+/* HoYoLAB tab: each part is a card, so the separators of the onboarding column go. */
+.link-cards>.panel{border-top:1px solid var(--decorative)}.link-state .link-actions{margin:0}
+/* A folded wide table scrolls inside its card instead of widening the page. */
+.fold,.fold>.fold-body{min-width:0;max-width:100%}

@@ -1,6 +1,7 @@
 use super::common::{
     Field, LoadError, Metric, ModalDialog, PasswordInput, Skeleton, focus_element,
 };
+use super::disclosure::{Fold, HelpTip};
 use super::icons::{Glyph, Icon, Status, StatusMark};
 use crate::app::actions::{handle_api_error_for, handle_password_error_for, spawn_action};
 use crate::app::credentials::{self, CopyState, CredentialResult};
@@ -20,7 +21,9 @@ pub(super) fn SecurityPage(state: Signal<AppState>) -> Element {
     let ui = use_preferences();
     let server = state.read().server.clone();
     rsx! {
-        div { class: "page-stack",
+        // Password, passkeys and sessions side by side where they fit; the API tokens (a list
+        // and a form with two fields) take the whole row under three columns.
+        div { class: "settings-grid three",
             h2 { {ui.text("security.security")} }
             // The app leaves password change and API tokens to the web version.
             if !crate::platform::APP {
@@ -101,15 +104,18 @@ fn ApiTokenCard(mut state: Signal<AppState>) -> Element {
     let name_error = submitted() && !api_token_name_ok(&name.read());
     let at_limit = tokens.as_ref().is_some_and(|tokens| tokens.len() >= 10);
     rsx! {
-        section { class: "panel",
-            h3 { {ui.text("security.api_tokens")} }
-            p { class: "field-hint", {ui.text("security.api_tokens_hint")} }
+        section { class: "panel page-stack wide-3",
+            div { class: "card-head",
+                h3 { {ui.text("security.api_tokens")} }
+                HelpTip { id: "api-tokens-help", label: ui.text("security.api_tokens"), {ui.text("security.api_tokens_help")} }
+            }
             if let Some(error) = error {
                 LoadError { state, message: ui.text(&error) }
             } else if let Some(tokens) = tokens {
                 if tokens.is_empty() {
                     p { {ui.text("security.no_api_tokens")} }
                 } else {
+                    Fold { section: "settings/security/api-tokens", title: ui.text("settings.list").to_owned(), count: tokens.len(),
                     ul { class: "item-list",
                         for token in tokens {
                             li { key: "{token.id}",
@@ -128,6 +134,7 @@ fn ApiTokenCard(mut state: Signal<AppState>) -> Element {
                                 }
                             }
                         }
+                    }
                     }
                 }
             } else {
@@ -158,10 +165,9 @@ fn ApiTokenCard(mut state: Signal<AppState>) -> Element {
                 div { class: "form-grid",
                     Field { id: "api-token-name", label: ui.text("security.api_token_name"),
                         input { id: "api-token-name", maxlength: "100", autocomplete: "off", value: "{name}",
-                            "aria-describedby": if name_error { "api-token-name-hint api-token-name-error" } else { "api-token-name-hint" },
+                            "aria-describedby": name_error.then_some("api-token-name-error"),
                             "aria-invalid": if name_error { "true" } else { "false" },
                             oninput: move |event| name.set(event.value()) }
-                        p { id: "api-token-name-hint", class: "field-hint", {ui.text("security.api_token_name_hint")} }
                         if name_error { p { id: "api-token-name-error", class: "field-error", {ui.text("security.api_token_name_error")} } }
                     }
                     Field { id: "api-token-scope", label: ui.text("security.api_token_scope"),
@@ -316,12 +322,8 @@ pub(super) fn PasswordCard(mut state: Signal<AppState>, title: &'static str) -> 
     let mismatch_error = *confirmation.read() != *new_password.read()
         && (submitted() || (left_confirm() && !confirmation.read().is_empty()));
     let current_error = !mandatory && submitted() && current.read().is_empty();
-    let new_described = if length_error {
-        "new-password-rules new-password-error"
-    } else {
-        "new-password-rules"
-    }
-    .to_owned();
+    // The length rule shows as the error once a too short or too long password is left.
+    let new_described = length_error.then(|| "new-password-error".to_owned());
     rsx! {
         section { class: "panel",
             h3 { "{title}" }
@@ -372,7 +374,6 @@ pub(super) fn PasswordCard(mut state: Signal<AppState>, title: &'static str) -> 
                         PasswordInput { id: "new-password", value: new_password, autocomplete: "new-password",
                             describedby: new_described,
                             invalid: length_error, onblur: move |_| left_new.set(true) }
-                        p { id: "new-password-rules", class: "field-hint", {ui.text("security.password_rules")} }
                         if length_error {
                             p { id: "new-password-error", class: "field-error",
                                 if next_bytes == 0 { {ui.text("security.new_password_required")} }
@@ -402,8 +403,8 @@ pub(super) fn PasskeyCard(mut state: Signal<AppState>) -> Element {
     use_drop(move || {
         label.write().clear();
     });
-    let mut confirming = use_signal(|| None::<PasskeyView>);
-    let mut renaming = use_signal(|| None::<PasskeyView>);
+    let confirming = use_signal(|| None::<PasskeyView>);
+    let renaming = use_signal(|| None::<PasskeyView>);
     let error = state.read().passkeys_error.clone();
     let passkeys = state.read().passkeys.clone();
     rsx! {
@@ -414,32 +415,12 @@ pub(super) fn PasskeyCard(mut state: Signal<AppState>) -> Element {
             } else if let Some(passkeys) = passkeys {
                 if passkeys.is_empty() {
                     p { {ui.text("security.no_passkeys_registered")} }
-                } else {
-                ul { class: "item-list",
-                    for (passkey, target) in passkeys.into_iter().map(|passkey| (passkey.clone(), passkey)) {
-                        li { key: "{passkey.id}",
-                            div {
-                                strong { class: "icon-text", Glyph { icon: Icon::Key } "{passkey.label}" }
-                                p { class: "field-hint item-meta",
-                                    span { {ui.text("security.created")} " " time { datetime: "{passkey.created_at}", {datetime_text(Some(&passkey.created_at), ui)} } }
-                                    LastUsed { at: passkey.last_used_at.clone() }
-                                }
-                            }
-                            div { class: "button-row",
-                                Button { variant: ButtonVariant::Secondary, r#type: "button", id: "passkey-rename-{passkey.id}",
-                                    "aria-label": ui.format("security.rename_passkey_label", &[("label", &passkey.label)]),
-                                    onclick: { let target = target.clone(); move |_| { if !state.read().busy { renaming.set(Some(target.clone())); } } },
-                                    {ui.text("security.rename")}
-                                }
-                                Button { variant: ButtonVariant::Destructive, r#type: "button", id: "passkey-delete-{passkey.id}",
-                                    "aria-label": ui.format("security.delete_passkey_label", &[("label", &passkey.label)]),
-                                    onclick: move |_| { if !state.read().busy { confirming.set(Some(target.clone())); } },
-                                    {ui.text("security.delete")}
-                                }
-                            }
-                        }
+                } else if passkeys.len() >= PASSKEY_FOLD_AT {
+                    Fold { section: "settings/security/passkeys", title: ui.text("settings.list").to_owned(), count: passkeys.len(),
+                        PasskeyList { state, passkeys, confirming, renaming }
                     }
-                }
+                } else {
+                    PasskeyList { state, passkeys, confirming, renaming }
                 }
             } else {
                 Skeleton { label: ui.text("security.loading_passkeys"), rows: 2 }
@@ -449,7 +430,7 @@ pub(super) fn PasskeyCard(mut state: Signal<AppState>) -> Element {
                 form { onsubmit: move |event| {
                     event.prevent_default();
                     if state.read().busy { return; }
-                    // An empty name registers under a generic one the user can rename later.
+                    // An empty name registers under the generic one the placeholder shows.
                     let typed = std::mem::take(&mut *label.write());
                     let label_value = if typed.trim().is_empty() { ui.text("security.default_passkey_label").to_owned() } else { typed };
                     spawn_action(state, move |generation| async move {
@@ -464,8 +445,7 @@ pub(super) fn PasskeyCard(mut state: Signal<AppState>) -> Element {
                     });
                 },
                     Field { id: "passkey-label", label: ui.text("security.new_passkey_label"),
-                        input { id: "passkey-label", maxlength: "100", autocomplete: "off", "aria-describedby": "passkey-label-hint", value: "{label}", oninput: move |event| label.set(event.value()) }
-                        p { id: "passkey-label-hint", class: "field-hint", {ui.text("security.passkey_label_hint")} }
+                        input { id: "passkey-label", maxlength: "100", autocomplete: "off", placeholder: ui.text("security.default_passkey_label"), value: "{label}", oninput: move |event| label.set(event.value()) }
                     }
                     div { class: "auth-submit",
                         Button { variant: ButtonVariant::Secondary, r#type: "submit", {ui.text("security.register_passkey")} }
@@ -477,6 +457,46 @@ pub(super) fn PasskeyCard(mut state: Signal<AppState>) -> Element {
             }
             if let Some(passkey) = renaming() {
                 RenamePasskeyDialog { state, passkey, renaming }
+            }
+        }
+    }
+}
+
+/// From this many passkeys on, the list folds behind its count.
+const PASSKEY_FOLD_AT: usize = 4;
+
+#[component]
+fn PasskeyList(
+    state: Signal<AppState>,
+    passkeys: Vec<PasskeyView>,
+    mut confirming: Signal<Option<PasskeyView>>,
+    mut renaming: Signal<Option<PasskeyView>>,
+) -> Element {
+    let ui = use_preferences();
+    rsx! {
+        ul { class: "item-list",
+            for (passkey, target) in passkeys.into_iter().map(|passkey| (passkey.clone(), passkey)) {
+                li { key: "{passkey.id}",
+                    div {
+                        strong { class: "icon-text", Glyph { icon: Icon::Key } "{passkey.label}" }
+                        p { class: "field-hint item-meta",
+                            span { {ui.text("security.created")} " " time { datetime: "{passkey.created_at}", {datetime_text(Some(&passkey.created_at), ui)} } }
+                            LastUsed { at: passkey.last_used_at.clone() }
+                        }
+                    }
+                    div { class: "button-row",
+                        Button { variant: ButtonVariant::Secondary, r#type: "button", id: "passkey-rename-{passkey.id}",
+                            "aria-label": ui.format("security.rename_passkey_label", &[("label", &passkey.label)]),
+                            onclick: { let target = target.clone(); move |_| { if !state.read().busy { renaming.set(Some(target.clone())); } } },
+                            {ui.text("security.rename")}
+                        }
+                        Button { variant: ButtonVariant::Destructive, r#type: "button", id: "passkey-delete-{passkey.id}",
+                            "aria-label": ui.format("security.delete_passkey_label", &[("label", &passkey.label)]),
+                            onclick: move |_| { if !state.read().busy { confirming.set(Some(target.clone())); } },
+                            {ui.text("security.delete")}
+                        }
+                    }
+                }
             }
         }
     }
@@ -536,9 +556,11 @@ fn SessionList(state: Signal<AppState>) -> Element {
         if let Some(error) = error {
             LoadError { state, message: ui.text(&error) }
         } else if let Some(rows) = sessions {
-            ul { class: "item-list sessions",
-                for session in rows {
-                    SessionRow { key: "{session.id}", state, session }
+            Fold { section: "settings/security/sessions", title: ui.text("settings.list").to_owned(), count: rows.len(),
+                ul { class: "item-list sessions",
+                    for session in rows {
+                        SessionRow { key: "{session.id}", state, session }
+                    }
                 }
             }
             if others > 0 {

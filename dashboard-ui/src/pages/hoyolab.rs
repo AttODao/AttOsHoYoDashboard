@@ -18,15 +18,18 @@ use serde_json::{Value, json};
 pub(super) fn LinkPage(state: Signal<AppState>) -> Element {
     let preferences = use_preferences();
     rsx! {
-        section { class: "panel page-stack",
+        div {
             h2 { {preferences.text("shell.hoyolab_link")} }
-            CookieCard { state }
+            CookieCard { state, cards: true }
         }
     }
 }
 
+/// The link state, the renewal (HoYoverse login) and the Cookie paste. With `cards` (the
+/// settings tab) each part is its own card in the settings grid; onboarding shows them as
+/// one column of sections.
 #[component]
-pub(super) fn CookieCard(state: Signal<AppState>) -> Element {
+pub(super) fn CookieCard(state: Signal<AppState>, #[props(default)] cards: bool) -> Element {
     let preferences = use_preferences();
     let mut cookie = use_signal(String::new);
     let hoyolab = state.read().hoyolab.clone();
@@ -110,18 +113,25 @@ pub(super) fn CookieCard(state: Signal<AppState>) -> Element {
             Some(cookie),
         );
     };
-    let sync_button = rsx! {
-        Button { id: "hoyolab-sync", variant: ButtonVariant::Secondary, r#type: "button", disabled: disabled || !complete, aria_describedby: (!complete).then_some("hoyolab-sync-hint"), onclick: move |_| {
-            if disabled || !complete || !state.read().password_ok() { return; }
-            spawn_cookie_action(state, "POST", "/me/hoyolab/sync", json!({}), "hoyolab.sync_succeeded", None);
-        }, {preferences.text("hoyolab.sync_uids")} }
+    // The settings tab draws each part as a card; onboarding keeps one column of sections.
+    let card = if cards { "panel" } else { "" };
+    let state_class = if cards {
+        "panel form-stack link-state"
+    } else {
+        "form-stack link-state"
+    };
+    let paste_class = if cards {
+        "panel paste-section page-stack wide"
+    } else {
+        "paste-section page-stack"
     };
     let paste_form = rsx! {
         form { class: "form-stack", novalidate: true, onsubmit: move |event| { event.prevent_default(); submit(()); },
             Field { id: "hoyolab-cookie", label: preferences.text("hoyolab.cookie"),
                 // Open until a Cookie is stored, and while the stored one lacks the
                 // redemption items; otherwise the steps fold away.
-                HintFold { title: preferences.text("hoyolab.cookie_help_title"), open: !stored || !redemption_ready,
+                // The steps stay folded; the HoYoverse login above is the usual way.
+                HintFold { title: preferences.text("hoyolab.cookie_help_title"),
                     ol { id: "hoyolab-cookie-help", class: "field-hint cookie-steps",
                         li { {preferences.text("hoyolab.cookie_step_login")} " " a { href: HOYOLAB_HOME, target: "_blank", rel: "noopener noreferrer", "www.hoyolab.com" } }
                         li { {preferences.text("hoyolab.cookie_step_devtools")} }
@@ -153,41 +163,57 @@ pub(super) fn CookieCard(state: Signal<AppState>) -> Element {
                     if disabled || !stored || !state.read().password_ok() { return; }
                     spawn_cookie_action(state, "POST", "/me/hoyolab/verify", json!({}), "hoyolab.verification_succeeded", None);
                 }, {preferences.text("hoyolab.verify")} }
-                if !folded { {sync_button.clone()} }
             }
         }
     };
     rsx! {
-        div { class: "form-stack link-tab",
-            if !password_ok { p { class: "warning", role: "status", {preferences.text("hoyolab.password_change_required")} } }
-            if let Some(error) = state.read().hoyolab_error.clone() { LoadError { state, message: preferences.text(&error) } }
-            if password_ok {
-                p { id: "hoyolab-step", class: "notice step-notice {step_class}",
-                    Glyph { icon: step_icon }
-                    span { {preferences.text(step_key)} }
+        div { class: if cards { "settings-grid link-tab link-cards" } else { "form-stack link-tab" },
+            if !password_ok { p { class: "warning wide", role: "status", {preferences.text("hoyolab.password_change_required")} } }
+            if let Some(error) = state.read().hoyolab_error.clone() { div { class: "wide", LoadError { state, message: preferences.text(&error) } } }
+            section { class: state_class,
+                // Once verified, the status row below says so: the notice only leads to a next step.
+                if password_ok && step != LinkStep::Complete {
+                    p { id: "hoyolab-step", class: "notice step-notice {step_class}",
+                        Glyph { icon: step_icon }
+                        span { {preferences.text(step_key)} }
+                    }
                 }
-            }
-            dl { class: "metric-list",
-                StatusMetric { label: preferences.text("hoyolab.cookie_status"), status: status_symbol, text: status }
-                Metric { label: preferences.text("hoyolab.hoyolab_uid"), value: hoyolab.as_ref().and_then(|h| h.hoyolab_uid.clone()).unwrap_or_else(|| preferences.text("common.not_fetched").to_owned()) }
-                Metric { label: preferences.text("hoyolab.verified_at"), value: datetime_text(hoyolab.as_ref().and_then(|h| h.verified_at.as_deref()), preferences) }
-                Metric { label: preferences.text("hoyolab.updated"), value: datetime_text(hoyolab.as_ref().and_then(|h| h.updated_at.as_deref()), preferences) }
-                StatusMetric { label: preferences.text("hoyolab.renewal_status"), status: renewal_status, text: preferences.text(renewal_key).to_owned() }
-                match renewal {
-                    Renewal::On => rsx! {
-                        Metric { label: preferences.text("hoyolab.renewed_at"), value: compact_datetime(renewed_at.as_deref()).unwrap_or_else(|| preferences.text("hoyolab.renewal_never").to_owned()) }
-                    },
-                    Renewal::Failed => rsx! {
-                        div { class: "metric", dt { {preferences.text("hoyolab.renewed_at")} }
-                            dd { StatusMark { status: Status::Failed, text: compact_datetime(rejected_at.as_deref()).unwrap_or_default(), label: preferences.text("hoyolab.renewal_failed").to_owned() } }
+                dl { class: "metric-list",
+                    StatusMetric { label: preferences.text("hoyolab.cookie_status"), status: status_symbol, text: status }
+                    Metric { label: preferences.text("hoyolab.hoyolab_uid"), value: hoyolab.as_ref().and_then(|h| h.hoyolab_uid.clone()).unwrap_or_else(|| preferences.text("common.not_fetched").to_owned()) }
+                    Metric { label: preferences.text("hoyolab.verified_at"), value: datetime_text(hoyolab.as_ref().and_then(|h| h.verified_at.as_deref()), preferences) }
+                    Metric { label: preferences.text("hoyolab.updated"), value: datetime_text(hoyolab.as_ref().and_then(|h| h.updated_at.as_deref()), preferences) }
+                    StatusMetric { label: preferences.text("hoyolab.renewal_status"), status: renewal_status, text: preferences.text(renewal_key).to_owned() }
+                    match renewal {
+                        Renewal::On => rsx! {
+                            Metric { label: preferences.text("hoyolab.renewed_at"), value: compact_datetime(renewed_at.as_deref()).unwrap_or_else(|| preferences.text("hoyolab.renewal_never").to_owned()) }
+                        },
+                        Renewal::Failed => rsx! {
+                            div { class: "metric", dt { {preferences.text("hoyolab.renewed_at")} }
+                                dd { StatusMark { status: Status::Failed, text: compact_datetime(rejected_at.as_deref()).unwrap_or_default(), label: preferences.text("hoyolab.renewal_failed").to_owned() } }
+                            }
+                        },
+                        Renewal::Off | Renewal::Unlinked => rsx! {},
+                    }
+                }
+                // Syncing needs a verified link, so the button appears with it.
+                if complete || (removable && password_ok) {
+                    div { class: "button-row link-actions",
+                        if complete {
+                            Button { id: "hoyolab-sync", variant: ButtonVariant::Secondary, r#type: "button", disabled, onclick: move |_| {
+                                if disabled || !complete || !state.read().password_ok() { return; }
+                                spawn_cookie_action(state, "POST", "/me/hoyolab/sync", json!({}), "hoyolab.sync_succeeded", None);
+                            }, {preferences.text("hoyolab.sync_uids")} }
                         }
-                    },
-                    Renewal::Off | Renewal::Unlinked => rsx! {},
+                        if removable && password_ok {
+                            Button { id: "hoyolab-remove", variant: ButtonVariant::Destructive, r#type: "button", disabled, onclick: move |_| confirming.set(true), {preferences.text("hoyolab.remove_cookie")} }
+                        }
+                    }
                 }
             }
-            RenewalSection { state, renewal, linked_uid, rejected_at, disabled, verify_next }
+            RenewalSection { state, renewal, linked_uid, rejected_at, disabled, verify_next, card }
             if folded {
-                section { class: "paste-section page-stack",
+                section { class: paste_class,
                     details { class: "hint-fold paste-fold",
                         summary {
                             Glyph { icon: Icon::Link }
@@ -196,24 +222,14 @@ pub(super) fn CookieCard(state: Signal<AppState>) -> Element {
                         }
                         {paste_form.clone()}
                     }
-                    div { class: "button-row", {sync_button} }
                 }
             } else {
-                section { class: "paste-section page-stack", "aria-labelledby": "paste-title",
+                section { class: paste_class, "aria-labelledby": "paste-title",
                     h3 { id: "paste-title", class: "icon-title",
                         Glyph { icon: Icon::Link }
                         span { {preferences.text("hoyolab.paste_title")} }
                     }
                     {paste_form}
-                }
-            }
-            if !complete {
-                p { id: "hoyolab-sync-hint", class: "field-hint", {preferences.text("hoyolab.sync_requires_verification")} }
-            }
-            if removable && password_ok {
-                div { class: "danger-note cookie-remove",
-                    p { {preferences.text("hoyolab.remove_hint")} }
-                    Button { variant: ButtonVariant::Destructive, r#type: "button", disabled, onclick: move |_| confirming.set(true), {preferences.text("hoyolab.remove_cookie")} }
                 }
             }
             if confirming() {

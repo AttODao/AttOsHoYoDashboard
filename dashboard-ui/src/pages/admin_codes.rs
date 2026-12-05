@@ -1,6 +1,7 @@
 //! The administrator's redemption-code section (web only, like the whole admin page): the
 //! server-wide stop switch, the fetch interval, the source status and the user counts.
 use super::common::{LoadError, Skeleton, WarningLine, game_name, reset_checked, reset_value};
+use super::disclosure::HelpTip;
 use super::icons::{Glyph, Icon, Status, StatusMark};
 use crate::app::actions::spawn_action;
 use crate::app::codes::{
@@ -113,13 +114,13 @@ fn AdminCodesEditor(state: Signal<AppState>, view: AdminCodes) -> Element {
     let stored_minutes = view.interval_minutes;
     rsx! {
         div { class: "setting-row",
-            div {
+            div { class: "card-head",
                 h3 { {ui.text("admin.codes_enabled")} }
-                p { class: "field-hint", id: "admin-codes-enabled-hint", {ui.text("admin.codes_enabled_hint")} }
+                HelpTip { id: "admin-codes-enabled-help", label: ui.text("admin.codes_enabled"), {ui.text("admin.codes_enabled_hint")} }
             }
             label { class: "switch",
                 input { id: "admin-codes-enabled", r#type: "checkbox", role: "switch", checked: enabled,
-                    "aria-describedby": "admin-codes-enabled-hint", "aria-label": ui.text("admin.codes_enabled"),
+                    "aria-label": ui.text("admin.codes_enabled"),
                     onchange: move |event| {
                         let next = event.checked();
                         spawn_action(state, move |generation| async move {
@@ -141,14 +142,16 @@ fn AdminCodesEditor(state: Signal<AppState>, view: AdminCodes) -> Element {
         }
         div { class: "inline-form",
             div { class: "field",
-                label { r#for: "admin-codes-interval", {ui.text("admin.codes_interval")} }
-                select { id: "admin-codes-interval", value: hours().to_string(), "aria-describedby": "admin-codes-interval-hint",
+                div { class: "card-head",
+                    label { r#for: "admin-codes-interval", {ui.text("admin.codes_interval")} }
+                    HelpTip { id: "admin-codes-interval-help", label: ui.text("admin.codes_interval"), {ui.text("admin.codes_interval_hint")} }
+                }
+                select { id: "admin-codes-interval", value: hours().to_string(),
                     onchange: move |event| if let Ok(value) = event.value().parse::<i32>() { hours.set(value); },
                     for choice in INTERVAL_HOURS {
                         option { key: "{choice}", value: "{choice}", selected: hours() == choice, {hours_label(choice, ui)} }
                     }
                 }
-                p { class: "field-hint", id: "admin-codes-interval-hint", {ui.text("admin.codes_interval_hint")} }
             }
             Button { id: "admin-codes-save", r#type: "button", variant: ButtonVariant::Primary, onclick: move |_| {
                 let chosen = hours();
@@ -273,12 +276,12 @@ mod tests {
             let key = source_warning_key(failures, fetched_before).unwrap();
             english.format(key, &[("count", &failures.to_string())])
         };
-        assert!(text(1, true).starts_with("The latest fetch from the source failed."));
+        assert!(text(1, true).starts_with("The latest fetch from the source failed"));
         assert!(text(5, true).contains("failed 5 times in a row"));
         assert!(text(1, false).contains("(1 failed attempt)"));
         assert!(text(2, false).contains("(2 failed attempts)"));
-        assert!(!text(1, false).contains("Known codes"));
-        assert!(!text(2, false).contains("Known codes"));
+        assert!(!text(1, false).contains("known codes"));
+        assert!(!text(2, false).contains("known codes"));
 
         let never = english.text("admin.codes_never_succeeded").to_owned();
         assert_eq!(

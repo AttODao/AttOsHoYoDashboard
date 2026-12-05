@@ -469,14 +469,14 @@ try{
  assert.equal(await page.getByRole('heading',{name:'Dashboard',exact:true}).count(),0);
  assert.equal(counts.get('/api/v1/game-accounts')||0,0);
  await eyes(['new-password','confirm-password']);
- // Requirements are visible before typing and linked to the field.
- assert.match(await page.locator('#new-password-rules').innerText(),/12–256 bytes/);
- assert.equal(await page.locator('#new-password').getAttribute('aria-describedby'),'new-password-rules');
+ // The length rule shows only as the error once a password breaks it (no standing hint line).
+ assert.equal(await page.locator('#new-password-rules').count(),0);
+ assert.equal(await page.locator('#new-password').getAttribute('aria-describedby'),null);
  assert.equal(await page.locator('#new-password-error').count(),0,'no error before input');
  await page.locator('#new-password').fill('short');await page.locator('#new-password').press('Tab');
- assert.equal(await page.locator('#new-password-error').innerText(),'Currently 5 bytes; use 12–256 bytes.');
+ assert.equal(await page.locator('#new-password-error').innerText(),'Currently 5 bytes; use 12–256 bytes (a full-width character counts as 3).');
  assert.equal(await page.locator('#new-password').getAttribute('aria-invalid'),'true');
- assert.equal(await page.locator('#new-password').getAttribute('aria-describedby'),'new-password-rules new-password-error');
+ assert.equal(await page.locator('#new-password').getAttribute('aria-describedby'),'new-password-error');
  // Confirm mismatch is reported beside the field and makes no request.
  await page.locator('#new-password').fill('synthetic-permanent-password-123');
  await page.locator('#confirm-password').fill('synthetic-mismatch');
@@ -497,22 +497,21 @@ try{
  assert.equal(counts.get('/api/v1/me/password'),1);
  assert.equal(counts.get('/api/v1/game-accounts')||0,0,'incomplete real linkage still gates dashboard');
  assert.equal(counts.get('/api/v1/reward-settings')||0,0);
- assert.ok(await button('Sync UIDs').isDisabled());
- const cookieHelp=await page.locator('#hoyolab-cookie-help').innerText();
- for(const key of ['ltoken_v2','ltuid_v2','ltmid_v2','hoyolab.com','Cookie header'])assert.ok(cookieHelp.includes(key),'cookie help names '+key);
+ assert.equal(await button('Sync UIDs').count(),0,'Sync UIDs appears once the link is verified');
+ const cookieHelp=await page.locator('#hoyolab-cookie-help').textContent();
+ for(const key of ['ltoken_v2','ltuid_v2','ltmid_v2','hoyolab.com','cookie_token_v2'])assert.ok(cookieHelp.includes(key),'cookie help names '+key);
  assert.equal(await page.locator('#hoyolab-cookie').getAttribute('aria-describedby'),'hoyolab-cookie-help');
  assert.equal(await page.locator('#hoyolab-step').innerText(),'Paste your HoYoLAB cookie and save it.');
- // The step notice leads with a symbol, and the Cookie steps are unfolded until a Cookie is stored.
+ // The step notice leads with a symbol; the Cookie steps stay folded (the HoYoverse login is the usual way).
  assert.equal(await page.locator('#hoyolab-step > svg[aria-hidden=true]').count(),1);
- assert.ok(await page.locator('details.hint-fold').evaluate(e=>e.open&&e.querySelector('summary').textContent==='How to get the cookie'&&e.querySelector('summary').getBoundingClientRect().height>=48));
+ assert.ok(await page.locator('details.hint-fold').evaluate(e=>!e.open&&e.querySelector('summary').textContent==='How to get the cookie'&&e.querySelector('summary').getBoundingClientRect().height>=48));
+ assert.equal(await page.locator('.renewal-section .field-hint').count(),0,'what renewal does sits behind the (?)');
  assert.equal(await button('Save').getAttribute('data-style'),'secondary','the HoYoverse login is the one primary action');
  assert.equal(await page.locator('#hoyoverse-login').getAttribute('data-style'),'primary');
  assert.equal(await page.locator('#hoyoverse-login').innerText(),'Log in to HoYoverse');
  assert.equal(await page.locator('.advanced-fold').count(),0,'no stoken paste before a HoYoLAB account is linked');
  assert.equal(await button('Verify').getAttribute('data-style'),'secondary');
  assert.ok(await button('Verify').isDisabled(),'nothing to verify before saving');
- assert.equal(await button('Sync UIDs').getAttribute('aria-describedby'),'hoyolab-sync-hint');
- assert.equal(await page.locator('#hoyolab-sync-hint').innerText(),'Sync UIDs becomes available after verification.');
  assert.equal(await page.getByText('Available',{exact:true}).count(),0,'no unexplained availability metric');
  // A Cookie missing a required name is caught before it is sent.
  await page.locator('#hoyolab-cookie').fill('ltuid_v2=123; ltoken_v2=synthetic-browser-token');
@@ -533,7 +532,7 @@ try{
  await button('Save').click();await idle();
  assert.ok(await page.locator('#hoyolab-cookie').evaluate(e=>e.value===''));
  await page.locator('.status.success').getByText('Cookie save accepted. Run Verify next.',{exact:true}).waitFor();
- assert.equal(await page.locator('#hoyolab-step').innerText(),'Cookie saved but not verified yet. Run Verify next.');
+ assert.equal(await page.locator('#hoyolab-step').innerText(),'Cookie saved. Run Verify next.');
  assert.equal(await button('Verify').getAttribute('data-style'),'primary','a saved, unverified cookie makes Verify the primary action');
  assert.equal(await button('Save').getAttribute('data-style'),'secondary');
  assert.equal(await button('Verify').getAttribute('aria-describedby'),'hoyolab-step');
@@ -1165,16 +1164,24 @@ try{
  assert.ok(await page.locator('#event-code_summary').isChecked(),'a row is on when either of its kinds is on');
  assert.ok(await page.locator('#event-code_action').isChecked());
  const saves=notificationSaves.length;
- await page.locator('#webhook-url').locator('xpath=ancestor::section[1]').locator('.button-row button').first().click();
+ // The settings grid at 1280px: the choices across the row, reminders and the Webhook side by
+ // side in two columns, and one Save for all of them below.
+ const notificationGrid=await page.locator('#settings-panel > .settings-grid').evaluate(grid=>{
+  const cards=[...grid.querySelectorAll(':scope > section.panel')].map(card=>card.getBoundingClientRect());
+  return {columns:getComputedStyle(grid).gridTemplateColumns.split(' ').length,cards:cards.length,wide:Math.round(cards[0].width)===Math.round(grid.getBoundingClientRect().width),pair:Math.abs(cards[1].top-cards[2].top)<1&&cards[2].left>cards[1].right};
+ });
+ assert.deepEqual(notificationGrid,{columns:2,cards:3,wide:true,pair:true});
+ assert.equal(await page.locator('#settings-panel .field-hint:not(#webhook-url-hint)').count(),0,'only the Webhook URL keeps its data-loss line');
+ await page.locator('.settings-actions button').first().click();
  await page.locator('.status.success').waitFor();
  assert.equal(notificationSaves.length,saves+1);
- await page.waitForFunction(()=>document.activeElement?.matches('.button-row button:first-child'),null,{timeout:3000});
+ await page.waitForFunction(()=>document.activeElement?.matches('.settings-actions button:first-child'),null,{timeout:3000});
  const saved=notificationSaves.at(-1);
  assert.equal(saved.events.reward_failed,true);
  assert.equal(saved.events.code_redeemed,true);assert.equal(saved.events.code_action_required,true);
  // The code summary row switches both per-run summaries (new codes and results) together.
  await page.locator('#event-code_summary').uncheck();
- await page.locator('#webhook-url').locator('xpath=ancestor::section[1]').locator('.button-row button').first().click();await idle();
+ await page.locator('.settings-actions button').first().click();await idle();
  assert.equal(notificationSaves.length,saves+2);
  assert.deepEqual([notificationSaves.at(-1).events.code_available,notificationSaves.at(-1).events.code_redeemed],[false,false]);
  assert.ok(!('app_events' in saved),'the web keeps the app choices');
@@ -1231,10 +1238,17 @@ try{
  await page.locator('#code-mode-'+uid(8)).selectOption('notify');await page.locator('.status.success').getByText('Code mode saved.',{exact:true}).waitFor();await idle();
  assert.deepEqual(codePatches.at(-1),{id:uid(8),mode:'notify'});
  assert.equal(await page.locator('#code-mode-'+uid(8)).inputValue(),'notify');
+ // Code entry at 1280px: the code field takes the free width with Redeem right after it; the
+ // format rule shows only as the error; the redeem buttons share a row.
+ assert.equal(await page.locator('#codes-manual-hint').count(),0,'no standing format line');
+ assert.equal(await page.locator('#codes-manual-code').getAttribute('aria-describedby'),null);
+ const entryLayout=await page.evaluate(()=>{const input=document.getElementById('codes-manual-code').getBoundingClientRect(),submit=document.getElementById('codes-manual-submit').getBoundingClientRect(),form=document.querySelector('.manual-form').getBoundingClientRect(),now=document.getElementById('codes-redeem-now').getBoundingClientRect(),bulk=document.getElementById('codes-bulk-open')?.getBoundingClientRect();return {wide:input.width>=form.width/3,adjacent:submit.left-input.right>=0&&submit.left-input.right<=24,end:Math.abs(submit.right-form.right)<2,row:!bulk||(Math.abs(bulk.top-now.top)<1&&bulk.left>now.right)};});
+ assert.deepEqual(entryLayout,{wide:true,adjacent:true,end:true,row:true},'code entry layout');
  // Code entry: a malformed code is refused in the form; a valid one goes to all UIDs or one.
  const entries=codeEntries.length;
  await page.locator('#codes-manual-code').fill('BAD-CODE');await button('Redeem').click();
  await page.locator('#codes-manual-error').waitFor();
+ assert.equal(await page.locator('#codes-manual-error').innerText(),enText['codes.manual_error_format'],'the error states the rule');
  assert.equal(codeEntries.length,entries,'a malformed code is never sent');
  assert.equal(await page.locator('#codes-manual-code').getAttribute('aria-invalid'),'true');
  assert.ok(await page.locator('#codes-manual-code').evaluate(e=>e===document.activeElement),'the field keeps focus to fix the code');
@@ -1364,7 +1378,7 @@ try{
  const chipBoxes=await page.evaluate(()=>Object.fromEntries([...document.querySelectorAll('.codes-page .reward-card')].map(card=>{
   const box=e=>{const b=e.getBoundingClientRect();return {top:b.top,bottom:b.bottom,left:b.left,right:b.right};};
   const chips=[...card.querySelectorAll('.summary-chips li')].map(box);
-  return [card.classList[2],{name:box(card.querySelector('.game-head h3')),list:box(card.querySelector('.summary-chips')),chips,card:box(card)}];
+  return [['genshin','starrail'].find(game=>card.classList.contains(game)),{name:box(card.querySelector('.game-head h3')),list:box(card.querySelector('.summary-chips')),chips,card:box(card)}];
  })));
  const {starrail:twoChips,genshin:fourChips}=chipBoxes;
  assert.equal(twoChips.chips.length,2);
@@ -1466,7 +1480,7 @@ try{
  assert.equal(await page.locator('#codes-login-offer').innerText(),enText['codes.action_cookie_offer'],'without an stoken the notice offers the HoYoverse login');
  assert.equal(await page.locator('#codes-login').getAttribute('data-style'),'primary');
  await page.locator('#codes-action').getByRole('button',{name:enText['codes.open_link_tab'],exact:true}).click();await page.locator('#settings-tab-link[aria-selected=true]').waitFor();await idle();
- assert.ok((await page.locator('#hoyolab-cookie-redemption').textContent()).includes('log out of HoYoLAB'),'the steps say how to get a fresh cookie_token_v2');
+ assert.ok((await page.locator('#hoyolab-cookie-redemption').textContent()).includes('account_id_v2'),'the steps name the redemption items');
  await page.locator('#hoyolab-cookie').fill('ltuid_v2=123; ltoken_v2=synthetic-browser-token; ltmid_v2=synthetic-mid');
  await page.locator('#hoyolab-cookie').blur();
  await page.locator('#hoyolab-cookie-redemption-warning').waitFor();
@@ -1483,9 +1497,13 @@ try{
  assert.ok(await page.locator('#code-mode-'+uid(6)+' option[value=auto]').isDisabled());
  assert.equal(await page.locator('#code-mode-'+uid(6)).getAttribute('aria-describedby'),'codes-cookie-body');
  await page.locator('#codes-cookie-notice').getByRole('button').click();await page.locator('#settings-tab-link[aria-selected=true]').waitFor();await idle();
- await page.locator('#hoyolab-cookie-redemption').waitFor();
- assert.ok((await page.locator('#hoyolab-cookie-redemption').innerText()).includes('cookie_token_v2'),'the Cookie instructions name the extra items');
- assert.ok(await page.locator('#hoyolab-cookie-help').isVisible(),'the steps stay open while the stored Cookie lacks the redemption items');
+ await page.locator('#hoyolab-cookie-redemption').waitFor({state:'attached'});
+ assert.ok((await page.locator('#hoyolab-cookie-redemption').textContent()).includes('cookie_token_v2'),'the Cookie instructions name the extra items');
+ // The steps are a folded procedure: one press on its header shows them.
+ const cookieSteps=page.locator('details.hint-fold').filter({has:page.locator('#hoyolab-cookie-help')});
+ assert.equal(await cookieSteps.evaluate(e=>e.open),false,'the steps start folded');
+ await cookieSteps.locator(':scope > summary').click();
+ assert.ok(await page.locator('#hoyolab-cookie-help').isVisible(),'the folded steps open on request');
  codeRedemption={...codeRedemption,redemption_credentials:true};
  // The dashboard hint: one chip, action required first, otherwise the codes redeemed in 24 hours.
  codeRedemption={...codeRedemption,action_required:'cookie_invalid',action_at:hoursAgo(1)};
@@ -1524,17 +1542,18 @@ try{
   await page.evaluate(()=>{document.documentElement.dataset.theme='dark';});
   await page.setViewportSize({width:1280,height:900});await page.waitForTimeout(50);
  };
- const metricValue=label=>page.locator('.link-tab > dl.metric-list .metric').filter({has:page.locator(`dt:text-is("${label}")`)}).locator('dd');
+ const metricValue=label=>page.locator('.link-tab .link-state > dl.metric-list .metric').filter({has:page.locator(`dt:text-is("${label}")`)}).locator('dd');
  const renewalValue=async()=>(await metricValue(enText['hoyolab.renewal_status']).innerText()).replace(/\s+/g,' ').trim();
  await settings('link');await page.locator('#hoyoverse-login').waitFor();await idle();
  // The link state arrives after the tab draws.
- if(verified)await page.waitForFunction(()=>[...document.querySelectorAll('.link-tab > dl.metric-list dd')].some(dd=>dd.innerText.trim()==='123'));
+ if(verified)await page.waitForFunction(()=>[...document.querySelectorAll('.link-tab .link-state > dl.metric-list dd')].some(dd=>dd.innerText.trim()==='123'));
  if(!verified){
   // Unlinked: the login links the account; no stoken paste yet.
   assert.equal(await renewalValue(),enText['hoyolab.renewal_needs_link']);
   assert.equal(await page.locator('.advanced-fold').count(),0);
-  await page.locator('#hoyoverse-login').click();await page.locator('#login-account-hint').waitFor();
-  assert.equal(await page.locator('#login-account-hint').innerText(),enText['hoyoverse.account_hint_nolink']);
+  await page.locator('#hoyoverse-login').click();await page.locator('#login-email').waitFor();
+  assert.equal(await page.locator('#login-account-hint').count(),0,'no account hint before a link exists');
+  assert.equal(await page.locator('#login-email').getAttribute('aria-describedby'),null);
   await page.locator('#login-cancel').click();await page.locator('#hoyoverse-login').waitFor();
   verified=true;cookieSaved=true;await page.reload();await page.locator('#renewal-remove, #hoyoverse-login').first().waitFor();await idle();
  }
@@ -1544,11 +1563,15 @@ try{
  assert.equal(await page.locator('#hoyoverse-login').getAttribute('data-style'),'primary');
  assert.equal(await page.locator('#renewal-remove').count(),0);
  assert.equal(await page.locator('#paste-title').innerText(),enText['hoyolab.paste_title']);
- assert.deepEqual(await page.locator('.link-tab > section').evaluateAll(sections=>sections.map(e=>e.className)),['renewal-section page-stack','paste-section page-stack'],'renewal first, then the paste');
+ // Settings grid: the link state and the renewal side by side, the paste across the row.
+ assert.deepEqual(await page.locator('.link-tab > section').evaluateAll(sections=>sections.map(e=>[e.className,e.classList.contains('panel')])),[['panel form-stack link-state',true],['panel renewal-section page-stack',true],['panel paste-section page-stack wide',true]],'state, renewal, then the paste');
+ assert.ok(await page.locator('.link-tab').evaluate(grid=>{const [state,renewal]=grid.querySelectorAll(':scope > section');const a=state.getBoundingClientRect(),b=renewal.getBoundingClientRect();return Math.abs(a.top-b.top)<1&&b.left>a.right;}),'at 1280px the state and renewal cards share a row');
  await loginShot('off');
  // The login form: focus moves to the section heading; the password is a current-password field.
  await page.locator('#hoyoverse-login').click();await page.locator('#login-email').waitFor();
  assert.equal(await page.evaluate(()=>document.activeElement.id),'renewal-title','the steps start at the section heading');
+ await page.keyboard.press('Tab');
+ assert.equal(await page.evaluate(()=>document.activeElement.id),'renewal-help-button','the heading\'s (?) comes first');
  await page.keyboard.press('Tab');
  assert.equal(await page.evaluate(()=>document.activeElement.id),'login-email','the email address is the next stop');
  assert.equal(await page.locator('#login-email').getAttribute('autocomplete'),'username');
@@ -1557,7 +1580,8 @@ try{
  assert.equal(await page.locator('#login-account-hint').innerText(),enText['hoyoverse.account_hint'].replace('{uid}','123'));
  assert.equal(await page.locator('#login-privacy').innerText(),enText['hoyoverse.privacy']);
  assert.deepEqual(await page.locator('.login-steps li').evaluateAll(items=>items.map(item=>[item.className,item.getAttribute('aria-current')])),[['setup-step current','step'],['setup-step upcoming',null]]);
- assert.equal(await page.locator('.step-optional').innerText(),enText['hoyoverse.optional_steps']);
+ assert.equal(await page.locator('.step-optional').count(),0,'the step list alone shows the steps');
+ assert.ok(await page.locator('.renewal-section').evaluate(e=>e.classList.contains('wide')),'the running login takes the whole row');
  assert.equal(await page.locator('dialog[open]').count(),0,'the login never runs in a dialog');
  await loginShot('form');
  // A refused password: the field error, the password gone from the field and from storage.
@@ -1623,10 +1647,10 @@ try{
  hoyoverseScript=['linked'];await page.locator('#login-code-submit').click();await page.locator('#login-done').waitFor();
  assert.equal(await page.locator('#login-done strong').innerText(),enText['hoyoverse.success_title']);
  assert.equal(await page.locator('#login-done p').innerText(),enText['hoyoverse.success_body']);
- await page.waitForFunction(text=>[...document.querySelectorAll('.link-tab > dl .metric')].some(m=>m.querySelector('dd')?.innerText.replace(/\s+/g,' ').trim()===text),enText['hoyolab.renewal_on']);
+ await page.waitForFunction(text=>[...document.querySelectorAll('.link-tab .link-state > dl .metric')].some(m=>m.querySelector('dd')?.innerText.replace(/\s+/g,' ').trim()===text),enText['hoyolab.renewal_on']);
  assert.equal(await metricValue(enText['hoyolab.renewed_at']).innerText(),enText['hoyolab.renewal_never']);
  assert.equal(await page.locator('details.paste-fold').evaluate(e=>e.open),false,'the Cookie paste folds while renewal works');
- assert.equal(await page.locator('.paste-section > .button-row #hoyolab-sync').count(),1,'Sync UIDs stays outside the fold');
+ assert.equal(await page.locator('.link-state #hoyolab-sync').count(),1,'Sync UIDs sits with the link state, outside the fold');
  assert.deepEqual(await page.locator('.login-steps li').evaluateAll(items=>items.map(item=>item.className)),['setup-step done','setup-step done','setup-step done','setup-step current']);
  await loginShot('success');
  await page.locator('#login-close').click();await page.locator('#renewal-remove').waitFor();
@@ -1695,7 +1719,7 @@ try{
  // HoYoverse refused the stored stoken: the failure, the login offered first, no number.
  hoyoverseRenewal={renewal_credentials:false,renewal_rejected:true,renewal_rejected_at:hoursAgo(2)};
  await page.reload();await page.locator('#renewal-failed').waitFor();await idle();
- assert.match(await page.locator('#renewal-failed').innerText(),/^Automatic renewal failed at .*\d\d:\d\d\. The stored stoken may no longer work\. Log in to HoYoverse again\.$/);
+ assert.match(await page.locator('#renewal-failed').innerText(),/^Automatic renewal failed at .*\d\d:\d\d\. Log in to HoYoverse again\.$/);
  assert.equal(await renewalValue(),enText['hoyolab.renewal_failed']);
  assert.equal(await page.locator('#hoyoverse-login').getAttribute('data-style'),'primary');
  assert.equal(await page.locator('#renewal-remove').count(),1);
@@ -1738,7 +1762,7 @@ try{
  await choose('broken.json','not json');
  await page.locator('#settings-file-error').getByText('The file is not valid JSON.',{exact:true}).waitFor();
  assert.equal(await settingsFile.getAttribute('aria-invalid'),'true');
- assert.equal(await settingsFile.getAttribute('aria-describedby'),'settings-file-hint settings-file-error');
+ assert.equal(await settingsFile.getAttribute('aria-describedby'),'settings-file-error');
  await choose('large.json',JSON.stringify({...settingsExport,padding:'x'.repeat(17000)}));
  await page.locator('#settings-file-error').getByText('The file is too large to import (16 KiB at most).',{exact:true}).waitFor();
  assert.equal(settingsImports.length,importsBefore,'unreadable files are never sent');
@@ -2052,7 +2076,8 @@ try{
  assert.equal(await page.locator('#settings-panel input[type=time]').count(),0);
  assert.equal(await page.locator('#settings-panel input[role=switch]').count(),2,'each game has its automatic claiming switch here too');
  assert.ok(await button('Save time').first().isDisabled(),'nothing to save before a change');
- assert.equal(await page.locator('#settings-panel hr.divider').count(),1,'history is separated from bonus settings');
+ assert.equal(await page.locator('#settings-panel hr.divider').count(),0,'cards, not dividers, separate the history');
+ assert.ok(await page.locator('#settings-panel > .settings-grid').evaluate(grid=>{const [a,b,history]=grid.querySelectorAll(':scope > section.panel');const ra=a.getBoundingClientRect(),rb=b.getBoundingClientRect(),rh=history.getBoundingClientRect();return Math.abs(ra.top-rb.top)<1&&rb.left>ra.right&&rh.top>=ra.bottom&&Math.round(rh.width)===Math.round(grid.getBoundingClientRect().width);}),'the game cards share a row; the history spans it');
  assert.equal(await page.locator('#reward-hour-'+uid(20)+' option').count(),24);
  assert.equal(await page.locator('#reward-minute-'+uid(20)+' option').count(),60);
  assert.ok((await page.locator('.timezone').first().innerText()).includes('+09:00'));
@@ -2071,11 +2096,11 @@ try{
  await button('Discard change').click();
  assert.equal(await page.locator('#reward-hour-'+uid(21)).inputValue(),'06');
  assert.equal(rewardPatches.length,patchesBeforeDiscard);
- // The day-change note is folded behind its title.
- const dayFold=page.locator('details.hint-fold').filter({has:page.locator('#reward-day-note')});
- assert.equal(await dayFold.evaluate(e=>e.open),false);
- await dayFold.locator('summary').getByText('When the bonus day changes',{exact:true}).click();
- assert.equal(await page.locator('#reward-day-note').innerText(),'The login bonus day changes at 01:00 server time. A time between 0:00 and 01:00 claims the previous day\'s bonus.');
+ // The day change sits behind the claim time's (?), not in a standing line.
+ assert.equal(await page.locator('#settings-panel .hint-fold').count(),0);
+ await page.locator('#reward-day-'+uid(20)+'-button').click();
+ assert.equal(await page.locator('#reward-day-note-'+uid(20)).innerText(),'The login bonus day changes at 01:00 server time. A time between 0:00 and 01:00 claims the previous day\'s bonus.');
+ await page.keyboard.press('Escape');await page.locator('#reward-day-note-'+uid(20)).waitFor({state:'detached'});
  // The run history folds behind its title and run count (closed by default).
  const runFold=page.locator('details.fold[data-section="settings/rewards/history"]');
  assert.equal(await runFold.evaluate(e=>e.open),false,'the run history starts closed');
@@ -2217,7 +2242,10 @@ try{
   await page.locator('#settings-tab-codes').click();await page.locator('#settings-tab-codes[aria-selected=true]').waitFor();await idle();
   assert.equal(await page.locator('#settings-swipe>[data-swipe-preview]').count(),0,'no previews before the first drag');
   const linkReads=counts.get('/api/v1/me/hoyolab')||0,passkeys=counts.get('/api/v1/me/passkeys')||0;
-  const start=await plainPoint();assert.ok(start,'the settings panel has a plain area to drag');
+  // Start on the loaded cards: the loading skeleton is replaced when the data arrives, and a
+   // touch whose target leaves the page ends there.
+   await page.locator('.codes-page .reward-card').first().waitFor();
+   const start=await plainPoint();assert.ok(start,'the settings panel has a plain area to drag');
   await hold(settingsTouch,start,-120);await dragging('settings-swipe',-120);
   await page.waitForFunction(()=>document.querySelector('#settings-swipe>[data-swipe-role=peek]'));
   let mid=await pagerState('settings-swipe');
@@ -2260,8 +2288,13 @@ try{
  await page.locator('#settings-tab-security').click();await idle();
  // Side-by-side fields keep their controls on one line when only one of them has a hint.
  const pairBoxes=ids=>page.evaluate(ids=>ids.map(id=>{const r=document.getElementById(id).getBoundingClientRect();return {top:Math.round(r.top),height:Math.round(r.height)};}),ids);
- const [currentBox,newBox]=await pairBoxes(['current-password','new-password']);
- assert.deepEqual(currentBox,newBox,`password inputs line up: ${JSON.stringify({currentBox,newBox})}`);
+ // The settings grid at 1280px: password, passkeys and sessions in three columns; the API
+ // tokens (list and a two-field form) across the row.
+ assert.deepEqual(await page.locator('#settings-panel > .settings-grid').evaluate(grid=>{
+  const cards=[...grid.querySelectorAll(':scope > section.panel')].map(card=>card.getBoundingClientRect());
+  return [getComputedStyle(grid).gridTemplateColumns.split(' ').length,cards.length,cards.slice(0,3).every(card=>Math.abs(card.top-cards[0].top)<1),Math.round(cards[3].width)===Math.round(grid.getBoundingClientRect().width)];
+ }),[3,4,true,true]);
+ assert.equal(await page.locator('#settings-panel .field-hint:not(.item-meta):not(.fold *)').count(),0,'no standing hint lines on the security tab');
  const [tokenName,tokenScope]=await pairBoxes(['api-token-name','api-token-scope']);
  assert.deepEqual(tokenScope,tokenName,`token scope select lines up with the name input: ${JSON.stringify({tokenScope,tokenName})}`);
  await eyes(['current-password','new-password','confirm-password']);
@@ -2308,6 +2341,7 @@ try{
  await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}});
  await page.locator('#passkey-label').fill('Synthetic browser key');await button('Register passkey').click();await idle();
  await page.getByText('Synthetic browser key',{exact:true}).waitFor();
+ assert.equal(await page.locator('details.fold[data-section="settings/security/passkeys"]').count(),0,'a short passkey list stays open');
  // A page load still in flight when an action starts must land: actions reserve
  // the UI without invalidating the session's loads.
  await page.goto(origin+'/settings/games');await page.locator('#settings-tab-uids[aria-selected=true]').waitFor();await idle();
@@ -2344,6 +2378,11 @@ try{
  await page.getByText('Synthetic browser key',{exact:true}).waitFor();
  // Sessions: this browser is marked; another can be signed out alone, or all others at once.
  const sessionList=page.locator('.sessions');
+ // The list folds behind its count (closed by default); the lifetime stays visible.
+ const sessionFold=page.locator('details.fold[data-section="settings/security/sessions"]');
+ assert.equal(await sessionFold.evaluate(e=>e.open),false,'the session list starts folded');
+ assert.equal(await sessionFold.locator('summary .fold-count').innerText(),'(3)');
+ await sessionFold.locator(':scope > summary').click();
  await sessionList.getByText('Chrome · Windows',{exact:true}).waitFor();
  assert.equal(await sessionList.locator('li').count(),3);
  assert.ok((await sessionList.locator('li').first().innerText()).includes('This browser'));
@@ -2371,6 +2410,9 @@ try{
  await issuedToken.getByRole('button',{name:'Close',exact:true}).last().click();
  assert.equal(await page.locator('#api-token-secret').count(),0);
  assert.ok(!(await page.content()).includes('5'.repeat(64)),'the plaintext leaves the DOM with the dialog');
+ const tokenFold=page.locator('details.fold[data-section="settings/security/api-tokens"]');await tokenFold.waitFor({state:'attached'});
+ assert.deepEqual(await tokenFold.evaluate(e=>[e.open,e.querySelector('summary .fold-count').textContent]),[false,'(1)'],'the token list folds behind its count');
+ await tokenFold.locator(':scope > summary').click();
  await page.locator('#settings-panel').getByText('Stream Deck',{exact:true}).waitFor();
  assert.ok((await page.locator('#settings-panel').innerText()).includes('Read and manual claim'));
  assert.equal(await page.locator('#api-token-name').inputValue(),'','the name field clears after issuing');
@@ -2405,7 +2447,10 @@ try{
  const adminCodesCard=page.locator('section.admin-codes');
  await adminCodesCard.locator('#admin-codes-enabled').waitFor({state:'attached'});
  // The source has never been fetched: a dedicated sentence and "None yet", never "Not fetched".
- assert.equal((await adminCodesCard.locator('.warning-line').innerText()).replace(/\s+/g,' ').trim(),'The code list has never been fetched from the source (2 failed attempts). Users get codes from the list only after the first successful fetch.');
+ assert.equal((await adminCodesCard.locator('.warning-line').innerText()).replace(/\s+/g,' ').trim(),'The source has never been fetched (2 failed attempts). Users get no codes until it is.');
+ // What the switch and the interval do sits behind their (?), not in standing lines.
+ assert.equal(await adminCodesCard.locator('.field-hint').count(),0);
+ assert.deepEqual(await adminCodesCard.locator('.help-button').evaluateAll(buttons=>buttons.map(b=>b.getAttribute('aria-label'))),['Help: Redemption codes','Help: Fetch interval']);
  const lastSuccess=adminCodesCard.locator('.metric').filter({has:page.locator('dt',{hasText:'Last success'})}).locator('dd .status-mark');
  assert.deepEqual(await lastSuccess.evaluate(mark=>[mark.dataset.status,mark.textContent.trim()]),['warn','None yet']);
  assert.equal(await page.locator('#admin-codes-interval option[value="1"]').textContent(),'1 hour','one hour reads in the singular');
@@ -2423,7 +2468,7 @@ try{
  await adminCodesCard.locator('label.switch').click();await page.locator('#admin-codes-stopped').waitFor({state:'detached'});await idle();
  assert.deepEqual(adminCodeSaves.at(-1),{enabled:true,interval_minutes:360});
  adminCodes={...adminCodes,last_success_at:hoursAgo(13),consecutive_failures:1,last_error:'timeout'};
- await page.reload();await adminCodesCard.locator('.warning-line').filter({hasText:'The latest fetch from the source failed.'}).waitFor();await idle();
+ await page.reload();await adminCodesCard.locator('.warning-line').filter({hasText:'The latest fetch from the source failed'}).waitFor();await idle();
  assert.equal(await lastSuccess.evaluate(mark=>mark.dataset.status),'warn');
  assert.ok(!(await adminCodesCard.innerText()).includes('None yet'));
  adminCodes={...adminCodes,last_success_at:hoursAgo(1),consecutive_failures:0,last_error:null};
@@ -2431,6 +2476,17 @@ try{
  assert.equal(await page.getByRole('heading',{name:'Logs',exact:true}).count(),0);
  assert.equal(await page.locator('[data-slot=card]').first().evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(24, 23, 29)','AHD card skin does not depend on hashed module class names');
  assert.equal(await page.locator('input[autocomplete=new-password]').count(),0,'no administrator-entered temporary password form');
+ // The user table and the audit log fold behind their counts (closed by default); the
+ // attention count stays in the user header. The short cards share a row at 1280px.
+ const usersFold=page.locator('details.fold[data-section="admin/users"]'),auditFold=page.locator('details.fold[data-section="admin/audit"]');
+ await usersFold.waitFor({state:'attached'});await auditFold.waitFor({state:'attached'});
+ assert.deepEqual(await usersFold.evaluate(e=>[e.open,e.querySelector('.fold-count').textContent,e.querySelector('.fold-aside')?.textContent]),[false,'('+(3+createdUsers.length)+')','Needs attention 1']);
+ assert.equal(await auditFold.evaluate(e=>e.open),false);
+ assert.deepEqual(await page.locator('main .settings-grid').evaluate(grid=>{
+  const cards=[...grid.children].filter(card=>card.matches('[data-slot=card], section.panel')).map(card=>card.getBoundingClientRect());
+  return [getComputedStyle(grid).gridTemplateColumns.split(' ').length,cards.length,Math.round(cards[0].width)===Math.round(grid.getBoundingClientRect().width),cards.slice(2).every(card=>Math.abs(card.top-cards[2].top)<1)];
+ }),[3,5,true,true]);
+ await usersFold.locator(':scope > summary').click();await auditFold.locator(':scope > summary').click();
  const ownRow=page.getByRole('row').filter({has:page.getByRole('rowheader',{name:new RegExp('^'+user.username)})});
  // Linkage health, last sign-in and the audit log are visible; search narrows the table.
  const otherRowEarly=page.getByRole('row').filter({has:page.getByRole('rowheader',{name:new RegExp('^'+other.username)})});
@@ -2528,7 +2584,14 @@ try{
  assert.ok(tableFit.names.every(width=>width>=8),'user names keep a readable column instead of one character per line');
  await page.screenshot({path:path.join(root,'target/ui-admin-mobile.png'),fullPage:true});
  await page.setViewportSize({width:1280,height:900});
+ // The username rule shows only as the error of a name that breaks it.
+ assert.equal(await page.locator('#admin-create-username-error, #admin-create-username-hint').count(),0);
+ await page.locator('#admin-create-username').fill('synthetic created');
+ assert.equal(await page.locator('#admin-create-username-error').innerText(),'Use 1 to 64 ASCII letters, digits, “.”, “_” or “-”.');
+ assert.equal(await page.locator('#admin-create-username').getAttribute('aria-describedby'),'admin-create-username-error');
+ assert.ok(await button('Create user').isDisabled(),'a name the server would refuse is not sent');
  await page.locator('#admin-create-username').fill('synthetic-created');
+ assert.equal(await page.locator('#admin-create-username-error').count(),0);
  const adminBefore=counts.get('/api/v1/admin/users')||0;
  await page.evaluate(()=>{window.originalRandom=Crypto.prototype.getRandomValues;window.entropyCalls=0;Crypto.prototype.getRandomValues=function(){window.entropyCalls++;throw new Error('synthetic entropy unavailable');};});
  await button('Create user').click();await idle();

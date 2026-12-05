@@ -12,9 +12,10 @@ use serde_json::json;
 pub(super) fn UidsPage(state: Signal<AppState>) -> Element {
     let preferences = use_preferences();
     rsx! {
-        section { class: "panel page-stack",
+        // One small card per UID, side by side where the width allows.
+        div { class: "settings-grid three",
             h2 { {preferences.text("accounts.game_visibility")} }
-            if let Some(error) = state.read().accounts_error.clone() { LoadError { state, message: preferences.text(&error) } }
+            if let Some(error) = state.read().accounts_error.clone() { div { class: "wide", LoadError { state, message: preferences.text(&error) } } }
             AccountTable { state }
         }
     }
@@ -27,17 +28,16 @@ fn AccountTable(state: Signal<AppState>) -> Element {
         // A failed first load already shows its warning above.
         return rsx! {
             if state.read().accounts_error.is_none() {
-                Skeleton { label: preferences.text("accounts.loading_game_accounts"), rows: 2 }
+                section { class: "panel wide", Skeleton { label: preferences.text("accounts.loading_game_accounts"), rows: 2 } }
             }
         };
     };
     rsx! {
         if accounts.is_empty() && state.read().accounts_error.is_none() {
-            p { {preferences.text("accounts.no_game_accounts_returned")} }
+            section { class: "panel wide", p { {preferences.text("accounts.no_game_accounts_returned")} } }
         } else {
-            div { class: "account-list",
                 for account in accounts {
-                    div { class: "setting-row", key: "{account.id}",
+                    section { class: "panel account-card", key: "{account.id}",
                         div {
                             h3 { class: "icon-title",
                                 if let Some(mark) = Icon::game_mark(&account.game_kind) { Glyph { icon: mark } }
@@ -79,7 +79,6 @@ fn AccountTable(state: Signal<AppState>) -> Element {
                         }
                     }
                 }
-            }
         }
     }
 }

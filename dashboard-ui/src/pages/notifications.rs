@@ -148,19 +148,17 @@ pub(super) fn NotificationsPage(state: Signal<AppState>) -> Element {
         }
     };
     rsx! {
-        div { class: "page-stack",
+        // The choices across the row, reminders and the Webhook side by side, one Save for all.
+        div { class: "settings-grid",
             h2 { {ui.text("notifications.personal_title")} }
-            if !crate::platform::APP {
-                p { class: "field-hint", {ui.text("notifications.personal_hint")} }
-            }
             {device}
             if let Some(error) = state.read().notifications_error.clone() {
-                LoadError { state, message: ui.text(&error) }
+                div { class: "wide", LoadError { state, message: ui.text(&error) } }
             }
             if let Some(view) = state.read().notifications.clone() {
                 PersonalChannelCard { state, view }
             } else if state.read().notifications_error.is_none() {
-                Skeleton { label: ui.text("notifications.loading"), rows: 4 }
+                section { class: "panel wide", Skeleton { label: ui.text("notifications.loading"), rows: 4 } }
             }
         }
     }
@@ -221,7 +219,7 @@ fn PersonalChannelCard(
     let last_at = view.channel.last_delivery_at.clone();
     let last_ok = view.channel.last_delivery_ok;
     rsx! {
-        section { class: "panel page-stack",
+        section { class: "panel page-stack wide",
             h3 { {ui.text("notifications.events")} }
             if crate::platform::APP {
                 EventMatrix { events, app_events, realm }
@@ -232,6 +230,8 @@ fn PersonalChannelCard(
                     }
                 }
             }
+        }
+        section { class: "panel page-stack",
             h3 { {ui.text("notifications.reminders")} }
             div { class: "form-grid",
                 Field { id: "resin-warn", label: ui.text("notifications.resin_warn_hours"),
@@ -244,6 +244,8 @@ fn PersonalChannelCard(
                     input { id: "weekly-reminder", r#type: "text", pattern: "[0-2][0-9]:[0-5][0-9]", maxlength: "5", value: "{weekly}", oninput: move |event| weekly.set(event.value()) }
                 }
             }
+        }
+        section { class: "panel page-stack",
             h3 { {ui.text("notifications.webhook")} }
             dl { class: "metric-list",
                 dt { {ui.text("notifications.current_webhook")} }
@@ -265,10 +267,11 @@ fn PersonalChannelCard(
             Field { id: "webhook-url", label: ui.text("notifications.webhook_url"),
                 input { id: "webhook-url", r#type: "url", autocomplete: "off",
                     placeholder: "https://discord.com/api/webhooks/…",
-                    "aria-describedby": "webhook-url-hint",
+                    "aria-describedby": if configured { Some("webhook-url-hint") } else { None },
                     value: "{webhook_input}", oninput: move |event| webhook_input.set(event.value()),
                 }
-                p { id: "webhook-url-hint", class: "field-hint", {ui.text("notifications.webhook_url_hint")} }
+                // Prevents losing the stored URL by mistake: an empty field keeps it.
+                if configured { p { id: "webhook-url-hint", class: "field-hint", {ui.text("notifications.webhook_url_hint")} } }
             }
             div { class: "form-grid",
                 Field { id: "webhook-format", label: ui.text("notifications.format"),
@@ -285,27 +288,6 @@ fn PersonalChannelCard(
                 }
             }
             div { class: "button-row",
-                Button { r#type: "button", onclick: {
-                    move |_| {
-                        let typed = webhook_input().trim().to_owned();
-                        let webhook_url = (!typed.is_empty()).then_some(Value::String(typed));
-                        let chosen = form();
-                        let payload = personal_payload(&chosen, webhook_url, crate::platform::APP);
-                        let mut webhook_input = webhook_input;
-                        spawn_action(state, move |generation| async move {
-                            match crate::api::send("PUT", "/me/notifications", Some(payload)).await {
-                                Ok(()) if generation_matches(state, generation) => {
-                                    follow_device(&chosen);
-                                    set_status(state, "notifications.saved", "success");
-                                    webhook_input.set(String::new());
-                                    load_notifications(state).await;
-                                }
-                                Ok(()) => {}
-                                Err(error) => handle_api_error_for(state, generation, error),
-                            }
-                        });
-                    }
-                }, {ui.text("notifications.save")} }
                 if configured {
                     Button { variant: ButtonVariant::Destructive, r#type: "button", onclick: {
                         move |_| {
@@ -343,6 +325,29 @@ fn PersonalChannelCard(
                     });
                 }, {ui.text("notifications.test")} }
             }
+        }
+        div { class: "settings-actions wide",
+            Button { r#type: "button", onclick: {
+                move |_| {
+                    let typed = webhook_input().trim().to_owned();
+                    let webhook_url = (!typed.is_empty()).then_some(Value::String(typed));
+                    let chosen = form();
+                    let payload = personal_payload(&chosen, webhook_url, crate::platform::APP);
+                    let mut webhook_input = webhook_input;
+                    spawn_action(state, move |generation| async move {
+                        match crate::api::send("PUT", "/me/notifications", Some(payload)).await {
+                            Ok(()) if generation_matches(state, generation) => {
+                                follow_device(&chosen);
+                                set_status(state, "notifications.saved", "success");
+                                webhook_input.set(String::new());
+                                load_notifications(state).await;
+                            }
+                            Ok(()) => {}
+                            Err(error) => handle_api_error_for(state, generation, error),
+                        }
+                    });
+                }
+            }, {ui.text("notifications.save")} }
         }
     }
 }
