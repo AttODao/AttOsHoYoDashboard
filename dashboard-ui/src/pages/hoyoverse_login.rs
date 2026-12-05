@@ -515,7 +515,7 @@ fn CaptchaBox(state: Signal<AppState>, mut flow: Signal<Flow>, challenge: Challe
             phase.set(WidgetPhase::Closed);
             let body = captcha_body(&solved_for, &result);
             let generation = state.peek().generation;
-            flow.write().sending = true;
+            flow.write().captcha_sent();
             spawn_forever(async move {
                 exchange(
                     state,

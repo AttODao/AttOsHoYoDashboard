@@ -147,6 +147,9 @@ pub(crate) struct Flow {
     /// Counts the checks shown in this login: each answer that asks for a check starts a
     /// new widget, even when the challenge looks the same (a v4 check keeps its ids).
     pub(crate) captcha_round: u64,
+    /// The shown check's result was sent: Geetest does not take it twice, so a refusal
+    /// that brings no new check leaves the step without a widget (load a new one).
+    captcha_spent: bool,
 }
 
 impl Default for Flow {
@@ -159,6 +162,7 @@ impl Default for Flow {
             email_seen: false,
             run: 0,
             captcha_round: 0,
+            captcha_spent: false,
         }
     }
 }
@@ -223,6 +227,7 @@ impl Flow {
             "captcha_required" => {
                 self.captcha_seen = true;
                 self.captcha_round += 1;
+                self.captcha_spent = false;
                 self.step = Step::Captcha(attempt.captcha);
             }
             "email_code_required" => {
@@ -241,9 +246,16 @@ impl Flow {
         }
     }
 
+    /// The widget's result is on its way to the server.
+    pub(crate) fn captcha_sent(&mut self) {
+        self.sending = true;
+        self.captcha_spent = true;
+    }
+
     fn answered(&mut self, answer: Answer) {
         self.sending = false;
         self.problem = None;
+        self.captcha_spent = false;
         match answer {
             Answer::Linked(linked) => {
                 self.step = Step::Done {
@@ -267,6 +279,8 @@ impl Flow {
             hoyolab_uid,
             login_uid,
         } = refusal;
+        let spent = std::mem::take(&mut self.captcha_spent);
+        let came_with_attempt = attempt.is_some();
         // Without the attempt in the answer (a general limit), the step stays as it is.
         let resume = |flow: &mut Self, attempt: Option<Attempt>| {
             if let Some(attempt) = attempt {
@@ -312,7 +326,36 @@ impl Flow {
             },
             _ => self.step = Step::Stopped(Stop::Unknown),
         }
+        if spent && !came_with_attempt && matches!(self.step, Step::Captcha(Some(_))) {
+            // The sent result cannot be used again: offer a new check instead.
+            self.captcha_round += 1;
+            self.step = Step::Captcha(None);
+        }
         false
+    }
+
+    /// Applies the attempt read again after a reload, a return to the tab or another
+    /// request in the way. True while another request of the login still runs (`busy`):
+    /// the screen stays where it is and reads again shortly.
+    fn resumed(&mut self, attempt: Attempt) -> bool {
+        match attempt.state.as_str() {
+            "captcha_required" | "email_code_required" => {
+                if !self.active() {
+                    // Picked up after a reload or a return to the tab: a login of its own.
+                    *self = Flow::start();
+                }
+                self.problem = None;
+                self.waiting(attempt);
+                false
+            }
+            "busy" => true,
+            _ => {
+                if self.active() && !matches!(self.step, Step::Done { .. } | Step::Stopped(_)) {
+                    self.step = Step::Account;
+                }
+                false
+            }
+        }
     }
 
     /// The widget's own trouble with the check.
@@ -417,34 +460,39 @@ fn edit<T>(mut flow: Signal<Flow>, change: impl FnOnce(&mut Flow) -> T) -> Optio
     flow.try_write().ok().map(|mut flow| change(&mut flow))
 }
 
-/// Reads a login still waiting for the owner (after a reload or a return to the tab).
+/// How often a busy attempt is read again before the screen gives up waiting for it.
+const BUSY_READS: u32 = 10;
+
+/// Reads a login still waiting for the owner (after a reload or a return to the tab, or
+/// when another request of the login was in the way). While that request still runs, the
+/// screen keeps its step and reads again every second.
 pub(crate) async fn resume(state: Signal<AppState>, flow: Signal<Flow>, generation: u64) {
     let Some(run) = run_of(flow) else {
         return;
     };
-    let attempt = api::get::<Attempt>("/me/hoyolab/login").await;
-    if !generation_matches(state, generation) || run_of(flow) != Some(run) {
-        return;
-    }
-    edit(flow, |write| {
-        write.sending = false;
-        let Ok(attempt) = attempt else {
+    for read in 1..=BUSY_READS {
+        let attempt = api::get::<Attempt>("/me/hoyolab/login").await;
+        if !generation_matches(state, generation) || run_of(flow) != Some(run) {
             return;
-        };
-        if matches!(
-            attempt.state.as_str(),
-            "captcha_required" | "email_code_required"
-        ) {
-            if !write.active() {
-                // Picked up after a reload or a return to the tab: a login of its own.
-                *write = Flow::start();
-            }
-            write.problem = None;
-            write.waiting(attempt);
-        } else if write.active() && !matches!(write.step, Step::Done { .. } | Step::Stopped(_)) {
-            write.step = Step::Account;
         }
-    });
+        let busy = edit(flow, |write| {
+            let Ok(attempt) = attempt else {
+                write.sending = false;
+                return false;
+            };
+            let busy = write.resumed(attempt) && write.active() && read < BUSY_READS;
+            write.sending = busy;
+            busy
+        })
+        .unwrap_or(false);
+        if !busy {
+            return;
+        }
+        crate::platform::sleep_ms(1_000).await;
+        if !generation_matches(state, generation) || run_of(flow) != Some(run) {
+            return;
+        }
+    }
 }
 
 /// Drops the waiting attempt on the server; the screen is reset by the caller.
@@ -627,12 +675,43 @@ mod tests {
         assert!(flow.refused(refusal("login_busy", None)));
         assert!(!flow.refused(refusal("wrong_step", Some(attempt("captcha_required")))));
         assert!(matches!(flow.step, Step::Captcha(Some(_))));
+        // A busy attempt keeps the step (another request still runs); a waiting one is
+        // picked up, also by a section that shows no login yet.
+        assert!(flow.resumed(attempt("busy")));
+        assert!(matches!(flow.step, Step::Captcha(Some(_))));
+        let mut idle = Flow::default();
+        assert!(!idle.resumed(attempt("email_code_required")));
+        assert!(matches!(idle.step, Step::Email { .. }));
+        assert!(!flow.resumed(attempt("none")));
+        assert_eq!(flow.step, Step::Account);
         // A vanished attempt sends the owner back to the form.
         flow.answered(Answer::Attempt(Box::new(attempt("none"))));
         assert_eq!(
             (flow.step.clone(), flow.problem.clone()),
             (Step::Account, Some(Problem::Expired))
         );
+    }
+
+    #[test]
+    fn a_sent_check_result_is_not_offered_again_after_a_refusal() {
+        let mut flow = Flow::start();
+        flow.answered(Answer::Attempt(Box::new(attempt("captcha_required"))));
+        let round = flow.captcha_round;
+        flow.captcha_sent();
+        flow.refused(refusal("upstream_unreachable", None));
+        assert_eq!(
+            (flow.step.clone(), flow.problem.clone()),
+            (Step::Captcha(None), Some(Problem::Unreachable))
+        );
+        assert!(flow.captcha_round > round, "the spent widget is removed");
+        // A refusal that brings the attempt shows its check as a new widget.
+        flow.answered(Answer::Attempt(Box::new(attempt("captcha_required"))));
+        flow.captcha_sent();
+        flow.refused(refusal("rate_limited", Some(attempt("captcha_required"))));
+        assert!(matches!(flow.step, Step::Captcha(Some(_))));
+        // A refused reload (nothing sent) keeps the shown check.
+        flow.refused(refusal("rate_limited", None));
+        assert!(matches!(flow.step, Step::Captcha(Some(_))));
     }
 
     #[test]

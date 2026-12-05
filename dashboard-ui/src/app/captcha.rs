@@ -178,8 +178,11 @@ mod web {
         }
         let _ = js_sys::Reflect::set(&window, &JsValue::from_str("__ahdCaptchaPending"), &spec);
         let document = window.document()?;
-        if document.get_element_by_id(SCRIPT_ID).is_some() {
-            return None;
+        // The tag of an earlier widget whose script has not loaded yet: its error listener
+        // went away with that widget, so this start inserts a tag with its own (the script
+        // runs once even if both load, and picks up the pending start).
+        if let Some(earlier) = document.get_element_by_id(SCRIPT_ID) {
+            earlier.remove();
         }
         let script = document.create_element("script").ok()?;
         script.set_id(SCRIPT_ID);
