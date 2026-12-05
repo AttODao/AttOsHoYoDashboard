@@ -347,6 +347,11 @@ async fn the_login_routes_are_session_only_and_origin_bound() {
             Some(json!({"code": "1"})),
         ),
         ("DELETE", "/api/v1/me/hoyolab/stoken", None),
+        (
+            "PUT",
+            "/api/v1/me/hoyolab/stoken",
+            Some(json!({"stoken": "v2_pasted", "mid": "synthetic_mid"})),
+        ),
     ];
     for scope in ["read", "run"] {
         let token = token(&app, &session, scope).await;
@@ -436,4 +441,81 @@ async fn removing_the_stoken_keeps_the_cookie() {
         "not_found",
     )
     .await;
+}
+
+#[tokio::test]
+async fn a_pasted_stoken_is_stored_without_echoing_it() {
+    let db = TestDatabase::new().await;
+    let (accounts, actor) = db.ready_admin().await;
+    let app = app_with(accounts, ScriptedLogin::default());
+    let session = cookie(&app, actor.user.id).await;
+    let put = |body: Value| {
+        request(
+            "PUT",
+            "/api/v1/me/hoyolab/stoken",
+            Some(&session),
+            Some(body),
+        )
+    };
+    let pasted = json!({"stoken": "v2_synthetic-pasted-stoken", "mid": "synthetic_mid"});
+    error(
+        call(&app, put(pasted.clone())).await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
+    stoken_link(
+        &app.accounts.db,
+        &test_key(),
+        actor.user.id,
+        "42",
+        "verified",
+    )
+    .await;
+    let response = call(
+        &app,
+        request("DELETE", "/api/v1/me/hoyolab/stoken", Some(&session), None),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    // A mistyped or unknown field is refused without quoting the value.
+    for bad in [
+        json!({"stoken": 12345678, "mid": "synthetic_mid"}),
+        json!({"stoken": "v2_synthetic-pasted-stoken", "mid": "synthetic_mid", "extra": 1}),
+        json!({"stoken": "synthetic-v1-stoken", "mid": "synthetic_mid"}),
+    ] {
+        let response = call(&app, put(bad)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let text = body(response).await.to_string();
+        assert!(
+            !text.contains("12345678") && !text.contains("synthetic-v1-stoken"),
+            "{text}"
+        );
+    }
+    let response = call(
+        &app,
+        put(json!({"stoken": "v2_synthetic-pasted-stoken", "mid": "other_mid"})),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let text = body(response).await.to_string();
+    assert!(
+        text.contains("conflict") && !text.contains("v2_synthetic-pasted-stoken"),
+        "{text}"
+    );
+    let response = call(&app, put(pasted)).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let status = body(
+        call(
+            &app,
+            request("GET", "/api/v1/me/hoyolab", Some(&session), None),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status["renewal_credentials"], true);
+    assert_eq!(status["renewal_rejected"], false);
+    assert_eq!(status["renewed_at"], Value::Null);
+    assert_eq!(status["renewal_rejected_at"], Value::Null);
+    assert!(!status.to_string().contains("synthetic-pasted-stoken"));
 }

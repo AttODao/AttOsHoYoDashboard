@@ -106,6 +106,10 @@ async fn a_renewal_reseals_fresh_tokens_after_an_identity_check_and_keeps_the_ve
     assert_eq!(row.auth_status, "verified");
     assert!(row.renewal_credentials && row.redemption_credentials);
     assert_eq!(row.renewal_rejected_at, None);
+    assert!(
+        row.renewed_at.is_some(),
+        "the link tab shows the last renewal"
+    );
     let stored = fixture.stored().await;
     assert!(stored.same_tokens(&fresh) && stored.has_renewal());
     assert_eq!(

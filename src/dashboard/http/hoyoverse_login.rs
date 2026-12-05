@@ -21,7 +21,7 @@ use axum::{
     extract::{Extension, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{get, post, put},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -41,7 +41,10 @@ pub(super) fn protected_routes() -> Router<App> {
         )
         .route("/api/v1/me/hoyolab/login/email", post(resend_code))
         .route("/api/v1/me/hoyolab/login/code", post(submit_code))
-        .route("/api/v1/me/hoyolab/stoken", delete(remove_stoken))
+        .route(
+            "/api/v1/me/hoyolab/stoken",
+            put(attach_stoken).delete(remove_stoken),
+        )
 }
 
 fn logins(app: &App) -> Result<&dyn HoyoverseLogins> {
@@ -207,6 +210,28 @@ async fn cancel(
     Extension(actor): Extension<Arc<Identity>>,
 ) -> Result<StatusCode> {
     logins(&app)?.cancel(&actor).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StokenInput {
+    stoken: String,
+    mid: String,
+}
+
+/// Stores a pasted stoken (v2) and MID on the verified link without contacting HoYoverse.
+/// Parsed here rather than by axum's `Json`, whose rejection text can quote a mistyped
+/// value.
+async fn attach_stoken(
+    State(app): State<App>,
+    Extension(actor): Extension<Arc<Identity>>,
+    body: Bytes,
+) -> Result<StatusCode> {
+    let StokenInput { stoken, mid } = serde_json::from_slice(&body)
+        .map_err(|_| Error::Invalid("expected a JSON object with stoken and mid"))?;
+    let stoken = Zeroizing::new(stoken);
+    store(&app)?.attach_stoken(&actor, &stoken, &mid).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

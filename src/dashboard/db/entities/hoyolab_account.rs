@@ -31,6 +31,9 @@ pub struct Model {
     /// When HoYoverse last refused the stored `stoken` (which was then dropped); cleared by
     /// a Cookie update. The remedy is a new HoYoverse login.
     pub renewal_rejected_at: Option<DateTimeUtc>,
+    /// When the stored `stoken` last renewed the tokens; cleared by new credentials and
+    /// by removing the `stoken`.
+    pub renewed_at: Option<DateTimeUtc>,
 }
 
 impl Model {

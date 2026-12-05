@@ -50,6 +50,9 @@ async fn status(
         // What makes HoYoLAB accept the link again: `hoyoverse_login` after HoYoverse
         // refused the stoken, `cookie` otherwise, null while it works.
         "remedy":row.as_ref().and_then(Remedy::of).map(Remedy::label),
+        // When the stored stoken last renewed the tokens, and when HoYoverse refused it.
+        "renewed_at":row.as_ref().filter(|row| row.auth_status != "removed").and_then(|row| row.renewed_at),
+        "renewal_rejected_at":row.as_ref().filter(|row| row.auth_status != "removed").and_then(|row| row.renewal_rejected_at),
         "verification_available":true,
     })))
 }

@@ -57,6 +57,34 @@ impl Credentials {
         ))
     }
 
+    /// The same credentials with a pasted `stoken` (v2) and its MID, replacing any stored
+    /// one. The MID must be the stored ltoken pair's `ltmid_v2` (a stored Cookie without
+    /// one cannot take an `stoken`): the claim names the linked account, and every renewal
+    /// still checks the minted tokens against the verified UID upstream.
+    pub(in crate::dashboard) fn with_stoken(&self, stoken: &str, mid: &str) -> Result<Self> {
+        let stoken = parse_cookie_token(stoken.trim())?;
+        if !stoken.starts_with("v2_") {
+            return Err(Error::Invalid("stoken must be a v2 stoken"));
+        }
+        let mid = parse_cookie_token(mid.trim())?;
+        if optional_mid(&Pairs::parse(&self.header)) != Some(mid) {
+            return Err(Error::Mismatch(
+                "the mid differs from ltmid_v2 of the linked Cookie",
+            ));
+        }
+        let credentials = Self {
+            renewal: Some(Renewal {
+                stoken: stoken.to_owned(),
+                mid: mid.to_owned(),
+            }),
+            ..self.clone()
+        };
+        if credentials.sealed_text().len() > MAX_COOKIE_LEN {
+            return Err(Error::Invalid("stoken is too long"));
+        }
+        Ok(credentials)
+    }
+
     /// The credentials after a renewal: the minted `ltoken_v2` and `cookie_token_v2` of the
     /// same account, with the `stoken` kept. Upstream values are checked like a Cookie's.
     pub(in crate::dashboard) fn renewed(&self, tokens: &RenewedTokens) -> Result<Self> {

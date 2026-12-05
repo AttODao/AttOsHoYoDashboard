@@ -130,8 +130,10 @@ impl<G: Gateway> CookieStore<G> {
         row.redemption_credentials = Set(redeemable);
         row.renewal_credentials = Set(cookie.has_renewal());
         // A refused stoken stays on record until new credentials are submitted.
+        // New credentials start without a renewal of their own.
         if submitted {
             row.renewal_rejected_at = Set(None);
+            row.renewed_at = Set(None);
         }
         let row = row.update(&tx).await.map_err(|e| {
             if matches!(e.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) {
@@ -223,6 +225,7 @@ impl<G: Gateway> CookieStore<G> {
             redemption_action_at: Set(None),
             renewal_credentials: Set(cookie.has_renewal()),
             renewal_rejected_at: Set(None),
+            renewed_at: Set(None),
         }
         .insert(tx)
         .await?)

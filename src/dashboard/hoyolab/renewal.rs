@@ -294,6 +294,7 @@ impl<G: Gateway> CookieStore<G> {
         row.redemption_credentials = Set(true);
         row.renewal_credentials = Set(true);
         row.renewal_rejected_at = Set(None);
+        row.renewed_at = Set(Some(Utc::now()));
         row.updated_at = Set(Utc::now());
         row.update(&tx).await?;
         record(&tx, None, target.owner, "hoyolab_credentials_renewed").await?;
