@@ -9,5 +9,6 @@ pub mod models;
 pub use client::{
     HoyolabClient, RecordAccount,
     redemption::{RedemptionAnswer, RedemptionClient, RedemptionReply, RedemptionRequest},
+    renewal::{RenewalCredentials, RenewedTokens, TokenRenewalClient, stoken_rejected},
 };
 pub use error::{Error, Result};

@@ -24,7 +24,7 @@ use std::{
     time::Duration,
 };
 
-const HOSTS: [&str; 7] = [
+const HOSTS: [&str; 8] = [
     "api-os-takumi.mihoyo.com",
     "api-account-os.hoyolab.com",
     "sg-public-api.hoyolab.com",
@@ -32,6 +32,7 @@ const HOSTS: [&str; 7] = [
     "bbs-api-os.hoyolab.com",
     "public-operation-hk4e.hoyoverse.com",
     "public-operation-hkrpg.hoyoverse.com",
+    "sg-public-api.hoyoverse.com",
 ];
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 8 * 1024;

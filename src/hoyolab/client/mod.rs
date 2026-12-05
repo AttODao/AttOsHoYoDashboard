@@ -1,5 +1,6 @@
 mod identity;
 pub mod redemption;
+pub mod renewal;
 
 use rand::distr::{Alphabetic, SampleString};
 use reqwest::{
@@ -328,8 +329,13 @@ fn dynamic_secret() -> Result<String> {
 }
 
 fn sign_secret(timestamp: u64, nonce: &str) -> String {
+    sign_secret_with(DS_SALT, timestamp, nonce)
+}
+
+/// The overseas DS form (`t,r,md5(salt=…&t=…&r=…)`) with any salt.
+fn sign_secret_with(salt: &str, timestamp: u64, nonce: &str) -> String {
     // MD5 is required by HoYoLAB's DS protocol, not used for security here.
-    let hash = md5::compute(format!("salt={DS_SALT}&t={timestamp}&r={nonce}"));
+    let hash = md5::compute(format!("salt={salt}&t={timestamp}&r={nonce}"));
     format!("{timestamp},{nonce},{hash:x}")
 }
 
