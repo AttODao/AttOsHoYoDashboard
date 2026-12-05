@@ -65,6 +65,12 @@ impl CaptchaHandle {
         #[cfg(feature = "mobile")]
         crate::mobile::dom::Captcha::open();
     }
+
+    /// Closes Geetest's popup through its own close control (the app's Back key).
+    #[cfg(feature = "mobile")]
+    pub(crate) fn close(self) {
+        crate::mobile::dom::Captcha::close();
+    }
 }
 
 /// Shows `challenge` in Geetest's widget while the calling component is mounted and

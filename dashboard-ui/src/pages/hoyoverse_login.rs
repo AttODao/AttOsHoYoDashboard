@@ -496,19 +496,30 @@ enum WidgetPhase {
 fn CaptchaBox(state: Signal<AppState>, mut flow: Signal<Flow>, challenge: Challenge) -> Element {
     let ui = use_preferences();
     let mut phase = use_signal(|| WidgetPhase::Loading);
+    // Whether Geetest's popup is open (the app's Back key closes it first).
+    let mut popup = use_signal(|| false);
     let solved_for = challenge.clone();
     let on_event = move |event: CaptchaEvent| match event {
-        CaptchaEvent::Ready => phase.set(WidgetPhase::Shown),
-        CaptchaEvent::Closed => phase.set(WidgetPhase::Closed),
+        CaptchaEvent::Ready => {
+            phase.set(WidgetPhase::Shown);
+            popup.set(true);
+        }
+        CaptchaEvent::Closed => {
+            phase.set(WidgetPhase::Closed);
+            popup.set(false);
+        }
         CaptchaEvent::Failed => {
             phase.set(WidgetPhase::Broken);
+            popup.set(false);
             flow.write().widget_problem(Problem::CaptchaExpired);
         }
         CaptchaEvent::LoadFailed => {
             phase.set(WidgetPhase::Broken);
+            popup.set(false);
             flow.write().widget_problem(Problem::CaptchaLoad);
         }
         CaptchaEvent::Solved { result } => {
+            popup.set(false);
             if flow.peek().sending {
                 return;
             }
@@ -531,6 +542,8 @@ fn CaptchaBox(state: Signal<AppState>, mut flow: Signal<Flow>, challenge: Challe
         }
     };
     let widget = use_captcha(challenge, ui.language_code(), EventHandler::new(on_event));
+    #[cfg(feature = "mobile")]
+    use_back_closes_popup(popup, widget);
     rsx! {
         div { id: "login-captcha", class: "captcha-box", role: "group", "aria-label": ui.text("hoyoverse.captcha_title"), "data-phase": phase_name(phase()),
             match phase() {
@@ -541,7 +554,7 @@ fn CaptchaBox(state: Signal<AppState>, mut flow: Signal<Flow>, challenge: Challe
                     }
                 },
                 WidgetPhase::Shown | WidgetPhase::Closed => rsx! {
-                    Button { id: "captcha-open", variant: ButtonVariant::Secondary, r#type: "button", onclick: move |_| widget.open(),
+                    Button { id: "captcha-open", variant: ButtonVariant::Secondary, r#type: "button", onclick: move |_| { widget.open(); popup.set(true); },
                         Glyph { icon: Icon::Shield }
                         span { {ui.text("hoyoverse.captcha_open")} }
                     }
@@ -552,6 +565,36 @@ fn CaptchaBox(state: Signal<AppState>, mut flow: Signal<Flow>, challenge: Challe
             }
         }
     }
+}
+
+/// In the app, Back closes Geetest's popup while it is open (through the popup's own close
+/// control) instead of sending the app to the background: the popup is not an app dialog,
+/// so it registers with the Back stack itself.
+#[cfg(feature = "mobile")]
+fn use_back_closes_popup(mut popup: Signal<bool>, widget: crate::app::captcha::CaptchaHandle) {
+    use std::{cell::Cell, rc::Rc};
+    let entry = use_hook(|| Rc::new(Cell::new(None::<u64>)));
+    let registered = Rc::clone(&entry);
+    use_effect(move || match (popup(), registered.get()) {
+        (true, None) => registered.set(Some(crate::mobile::back::register(
+            true,
+            EventHandler::new(move |_| {
+                widget.close();
+                // Also when the popup gave no close event: the next Back leaves as usual.
+                popup.set(false);
+            }),
+        ))),
+        (false, Some(key)) => {
+            crate::mobile::back::unregister(key);
+            registered.set(None);
+        }
+        _ => {}
+    });
+    use_drop(move || {
+        if let Some(key) = entry.take() {
+            crate::mobile::back::unregister(key);
+        }
+    });
 }
 
 fn phase_name(phase: WidgetPhase) -> &'static str {

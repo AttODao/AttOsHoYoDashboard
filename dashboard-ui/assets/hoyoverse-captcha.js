@@ -187,9 +187,23 @@
     });
   }
 
+  // Closes Geetest's popup through its own close control (the app's Back key); false when
+  // no popup is open.
+  function close() {
+    var controls = document.querySelectorAll('.geetest_close, .geetest_panel_close');
+    for (var i = 0; i < controls.length; i++) {
+      if (controls[i].offsetWidth || controls[i].offsetHeight) {
+        controls[i].click();
+        return true;
+      }
+    }
+    return false;
+  }
+
   window.ahdCaptcha = {
     start: start,
     open: function () { show(current); },
+    close: close,
     stop: stop
   };
   // The web build asks for a start before this file has loaded.

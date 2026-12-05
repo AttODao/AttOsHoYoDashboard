@@ -176,6 +176,10 @@ impl Captcha {
     pub(crate) fn open() {
         let _ = document::eval("window.ahdCaptcha && window.ahdCaptcha.open();");
     }
+
+    pub(crate) fn close() {
+        let _ = document::eval("window.ahdCaptcha && window.ahdCaptcha.close();");
+    }
 }
 
 impl Drop for Captcha {
