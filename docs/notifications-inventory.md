@@ -22,7 +22,7 @@ web版が出しているすべての通知について、発生条件・内容�
 | --- | --- | --- | --- | --- |
 | `reward_failed` | ログインボーナスの自動・手動実行が `failed`・`stopped`・`unknown`・`action_required` で終わった（実行ごとに1回） | 「ログインボーナスを受け取れませんでした」「{ゲーム}: {失敗/結果不明/HoYoLABで追加の確認が必要}。実行履歴を確認してください。」 | ON | 設定 › 報酬 |
 | `reward_claimed` | 実行が `success`・`already_claimed` で終わった（実行ごとに1回） | 「ログインボーナスを受け取りました」「{ゲーム}」 | OFF | 設定 › 報酬 |
-| `cookie_invalid` | HoYoLAB連携の状態が `cookie_invalid` になった（直近1日以内に更新された連携。Cookieの版ごとに1回） | 「HoYoLABのCookieが使えなくなりました」「HoYoLAB連携から新しいCookieを登録してください。…」 | ON | 設定 › 連携 |
+| `cookie_invalid` | HoYoLAB連携の状態が `cookie_invalid` になった（直近1日以内に更新された連携。Cookieの版ごとに1回） | 「HoYoLABのCookieが使えなくなりました」「HoYoLAB連携から新しいCookieを登録してください。…」（保存した `stoken` をHoYoverseが拒んだ連携では「保存していたHoYoverseのログイン（stoken）でも更新できませんでした。HoYoverseへのログインをやり直すか…」。`stoken` からの再発行に成功したときは連携が `cookie_invalid` にならないので届かない） | ON | 設定 › 連携 |
 | `signed_in` | 本人のアカウントへログインがあった（監査ログ `signed_in`、1件ごと） | 「ログインがありました」「{パスワード/パスキー}でログインしました。…」 | OFF | 設定 › 認証・セキュリティ |
 | `sign_in_failed` | 本人のアカウントでパスワードが一致しなかった（監査ログ `sign_in_failed`、1件ごと） | 「ログインに失敗しました」「パスワードが一致しませんでした。…」 | ON | 設定 › 認証・セキュリティ |
 | `resource_near_cap` | HoYoLABから取得した状態で、天然樹脂・開拓力が上限未満で、取得した時点で上限到達まで「警告する時間」（1〜24時間、既定2時間）以内。前の取得の予測で警告時間に入っただけでは送らず、その時点で取り直して確かめる。使って警告時間の外に戻ると再び通知できる | 「{資源}がまもなく上限です」「{ゲーム} UID {uid}: {現在}/{上限}。{日時}に上限に達します。」 | ON | ダッシュボード |
@@ -33,7 +33,7 @@ web版が出しているすべての通知について、発生条件・内容�
 | `weekly_unfinished` | 日曜の「週間の通知時刻」（既定15:00）以降に、週ボスの割引・歴戦余韻・模擬宇宙が残っている。ISO週ごとに1回 | 「週間項目が残っています」「{ゲーム} UID {uid}: {項目}。週の切り替わり前に済ませましょう。」 | ON | ダッシュボード |
 | `code_available` | 交換コードのモードが `notify`（通知のみ）のUIDがあり、サーバーの一覧の取得（既定3時間ごと）で、そのUIDのモードをONにした後に初めて見たコードが載った。取得ごと・利用者ごとに1件にまとめる（コードごとではない）。ONにする前から一覧にあったコードと、サーバーが最初に取得した一覧のコードは送らない。Webhookにもアプリにも届かなかったとき（Webhookが2xx以外を返したときを含む）は次の取得でもう一度対象になる（`codes/announce.rs`） | 「新しい交換コードが{件数}件あります」「{ゲーム}: {コード} ({報酬})」と公式の交換ページのURLを最大10件、残りは「ほか{件数}件」 | ON（UIDごとのモードが既定OFFなので、それが受け取りの選択） | 設定 › コード（`/settings/codes`。このタブは第3波で追加するので、それまでのアプリはダッシュボードを開く） |
 | `code_redeemed` | モードが `auto` のUID、または利用者が入力したコードについて、1回の引き換えの実行でHoYoLABが引き換え済み（retcode 0）と答えたコードがあった。実行ごと・利用者ごとに1件にまとめる。届かなくても再送しない（台帳が記録、`codes/redeem.rs`） | 「交換コードを{件数}件引き換えました」「{ゲーム} UID {uid}: {コード} ({報酬})」を最大10件、残りは「ほか{件数}件」 | ON | 設定 › コード（`/settings/codes`） |
-| `code_action_required` | 引き換えでHoYoLABがCookieの無効（`cookie_invalid`）またはCAPTCHA（`captcha_required`）と答え、その利用者の引き換えを止めた。止まるたびに1件 | 「交換コードの自動引き換えを止めました」と理由（Cookieが使えない：`cookie_token_v2` を含むCookieを登録し直す／CAPTCHAが必要：HoYoLABで確認してから「今すぐ引き換え」）。再開するまで送らない | ON | 設定 › コード（`/settings/codes`） |
+| `code_action_required` | 引き換えでHoYoLABがCookieの無効（`cookie_invalid`）またはCAPTCHA（`captcha_required`）と答え、その利用者の引き換えを止めた。止まるたびに1件 | 「交換コードの自動引き換えを止めました」と理由（Cookieが使えない：`cookie_token_v2` を含むCookieを登録し直す／保存した `stoken` もHoYoverseに拒まれた：HoYoverseへのログインをやり直すかCookieを登録し直す／CAPTCHAが必要：HoYoLABで確認してから「今すぐ引き換え」）。`stoken` からの再発行で送り直しが通ったときは止めず、届かない。再開するまで送らない | ON | 設定 › コード（`/settings/codes`） |
 | `test` | 設定 › 通知の「テスト送信」、またはアプリの「サーバーからテスト通知を送る」 | 「テスト通知」「AHDからの通知を受け取れます。」 | — | 設定 › 通知 |
 
 ゲームの状態による通知（`resource_*`・`expeditions_done`・`transformer_ready`・`daily_unfinished`・`weekly_unfinished`）は、HoYoLAB連携が `verified` で、表示中かつ検出済みのゲームアカウントが対象です。この取得は、Webhook・アプリのいずれかがあるユーザーだけに行います。サーバー（`notifications/worker.rs`）は1分ごとに次のように評価します。
