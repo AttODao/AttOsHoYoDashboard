@@ -48,12 +48,33 @@ const rewardSettings=['genshin','starrail'].map((game_kind,i)=>({id:uid(20+i),ga
 const hoursAgo=h=>new Date(Date.now()-h*3600e3).toISOString();
 // Redemption codes: stored state only (never HoYoLAB); the checks below change these.
 const codeGift=code=>`https://genshin.hoyoverse.com/en/gift?code=${code}`;
-let codeRedemption={available:true,redemption_credentials:true,action_required:null,action_at:null,running:false,pending:1,bulk:[{game_account_id:uid(6),game_kind:'genshin',game_uid:'600000006',region:'os_usa',mode:'notify',codes:2},{game_account_id:uid(8),game_kind:'starrail',game_uid:'700000008',region:'prod_official_usa',mode:'off',codes:1}]};
+let codeRedemption={available:true,redemption_credentials:true,action_required:null,action_at:null,remedy:null,running:false,pending:1,bulk:[{game_account_id:uid(6),game_kind:'genshin',game_uid:'600000006',region:'os_usa',mode:'notify',codes:2},{game_account_id:uid(8),game_kind:'starrail',game_uid:'700000008',region:'prod_official_usa',mode:'off',codes:1}]};
 const codeCatalogue={enabled:true,last_success_at:hoursAgo(1),consecutive_failures:0,next_fetch_at:hoursAgo(-2),codes:[{id:uid(90),game_kind:'genshin',code:'GENSHINGIFT',rewards:'Primogem*60;Mora*10000',first_seen_at:hoursAgo(5)},{id:uid(91),game_kind:'starrail',code:'STARRAILGIFT',rewards:'',first_seen_at:hoursAgo(30)}]};
 const codeSettings=[{game_account_id:uid(5),game_kind:'genshin',game_uid:'600000005',region:'os_usa',mode:'auto'},{game_account_id:uid(6),game_kind:'genshin',game_uid:'600000006',region:'os_usa',mode:'notify'},{game_account_id:uid(8),game_kind:'starrail',game_uid:'700000008',region:'prod_official_usa',mode:'off'}];
 const codeHistory=[{game_account_id:uid(5),game_kind:'genshin',game_uid:'600000005',code_id:uid(90),code:'GENSHINGIFT',source:'catalogue',state:'redeemed',retcode:0,updated_at:hoursAgo(2),next_attempt_at:null,redeem_url:codeGift('GENSHINGIFT')},{game_account_id:uid(6),game_kind:'genshin',game_uid:'600000006',code_id:uid(90),code:'GENSHINGIFT',source:'catalogue',state:'available',updated_at:null,next_attempt_at:null,redeem_url:codeGift('GENSHINGIFT')},{game_account_id:uid(5),game_kind:'genshin',game_uid:'600000005',code_id:null,code:'TYPEDCODE1',source:'manual',state:'invalid',retcode:-2003,updated_at:hoursAgo(3),next_attempt_at:null,redeem_url:null},{game_account_id:uid(5),game_kind:'genshin',game_uid:'600000005',code_id:null,code:'RANKCODE22',source:'manual',state:'rank_too_low',updated_at:hoursAgo(4),next_attempt_at:hoursAgo(-20),redeem_url:null}];
 let adminCodes={enabled:true,interval_minutes:180,source_host:'hoyo-codes.seria.moe',last_attempt_at:hoursAgo(1),last_success_at:null,consecutive_failures:2,last_error:'timeout',next_fetch_at:hoursAgo(-2),catalogue:{genshin:{listed:1},starrail:{listed:1}},redemption:{auto_users:1,auto_uids:1,action_required_users:0,unknown:0}};
 const codePatches=[],codeEntries=[],codeListed=[],adminCodeSaves=[];let codeRuns=0;
+// HoYoverse login mock (the shapes of `docs/dashboard-api.json` HoyoverseLogin*): each request that reaches
+// HoYoverse takes the next answer from `hoyoverseScript` ('captcha3', 'captcha4', 'email', 'linked', or a
+// HoyoverseLoginError code). The password is checked to be sent and never recorded.
+let hoyoverseScript=[],hoyoverseAttempt=null,hoyoverseRenewal={renewal_credentials:false,renewal_rejected:false};const hoyoverseRequests=[];
+const hoyoverseNone={state:'none',expires_at:null,email_hint:null,captcha:null,captcha_for:null,resend_available_at:null,code_attempts_left:null};
+const hoyoverseCaptcha=version=>version===4?{version:4,session_id:'synthetic-session-4',gt:null,challenge:null,new_captcha:true,captcha_id:'synthetic-captcha-id',risk_type:'slide',user_info:'{"session_id":"synthetic-session-4"}',api_server:'gcaptcha4.captchami.com'}:{version:3,session_id:'synthetic-session-3',gt:'synthetic-gt',challenge:'synthetic-challenge',new_captcha:true,captcha_id:null,risk_type:null,user_info:null,api_server:'api-na.geetest.com'};
+const hoyoverseErrors={wrong_credentials:422,captcha_failed:422,code_wrong:422,rate_limited:429,account_mismatch:409,upstream_unreachable:502,upstream_unknown:502,login_not_started:404,wrong_step:409,login_busy:409,invalid_input:400};
+function hoyoverseAnswer(res,fallback,captchaFor='login'){
+ const next=hoyoverseScript.shift()||fallback;const base={...hoyoverseNone,expires_at:hoursAgo(-1/6),email_hint:'s***@example.test'};
+ if(next==='captcha3'||next==='captcha4'){hoyoverseAttempt={...base,state:'captcha_required',captcha:hoyoverseCaptcha(next==='captcha4'?4:3),captcha_for:captchaFor};return json(res,hoyoverseAttempt);}
+ if(next==='email'){hoyoverseAttempt={...base,state:'email_code_required',resend_available_at:hoursAgo(-1/60),code_attempts_left:5};return json(res,hoyoverseAttempt);}
+ if(next==='linked'){const newly=!verified;hoyoverseAttempt=null;verified=true;cookieSaved=true;hoyoverseRenewal={renewal_credentials:true,renewal_rejected:false};return json(res,{state:'linked',hoyolab_uid:'123',newly_linked:newly,redemption_started:false});}
+ const kept=['captcha_failed','code_wrong','rate_limited','upstream_unreachable','wrong_step','login_busy'].includes(next)&&hoyoverseAttempt;
+ if(next==='captcha_failed'&&kept)hoyoverseAttempt={...hoyoverseAttempt,captcha:null};
+ if(next==='code_wrong'&&kept)hoyoverseAttempt={...hoyoverseAttempt,code_attempts_left:Math.max(0,hoyoverseAttempt.code_attempts_left-1)};
+ if(!kept)hoyoverseAttempt=null;
+ const error={error:next,message:'synthetic static diagnostic',attempt:kept?hoyoverseAttempt:null};
+ if(next==='rate_limited')error.retry_at=hoyoverseAttempt?null:hoursAgo(-0.1);
+ if(next==='account_mismatch'){error.hoyolab_uid='123';error.login_uid='456';}
+ return json(res,error,hoyoverseErrors[next]||502);
+}
 // Backend error codes (gateway::error_code) must never be rendered raw in settings.
 let sessions=[{id:uid(50),created_at:hoursAgo(2),last_seen_at:hoursAgo(0.1),expires_at:hoursAgo(-100),user_agent:'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36',current:true},{id:uid(51),created_at:hoursAgo(30),last_seen_at:null,expires_at:hoursAgo(-70),user_agent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1',current:false},{id:uid(52),created_at:hoursAgo(50),last_seen_at:null,expires_at:hoursAgo(-50),user_agent:null,current:false}];
 let apiTokens=[],passkeyOptionsBody;
@@ -99,7 +120,7 @@ const server=http.createServer(async(req,res)=>{
    if(!actor||sessionExpired)return json(res,{error:'unauthorized'},401);
    if(p==='/api/v1/me'&&req.method==='DELETE'){assert.deepEqual(body,{current_password:'wrong-synthetic-password',confirmation:user.username});return json(res,{error:'unauthorized'},401);}
    if(p==='/api/v1/me')return json(res,{...actor,onboarding:{password_change_required:actor.must_change_password,cookie_setup_complete:verified,cookie_status:verified?'verified':cookieSaved?'pending_verification':'not_configured',verification_available:true},capabilities:{reward_posting_available:true}});
-   if(p==='/api/v1/me/hoyolab'){await settingsGate;return json(res,{id:cookieSaved||verified?uid(2):null,hoyolab_uid:verified?'123':null,status:verified?'verified':cookieSaved?'pending_verification':'not_configured',setup_complete:verified,updated_at:cookieSaved||verified?hoursAgo(1):null,verification_available:true,redemption_credentials:codeRedemption.redemption_credentials});}
+   if(p==='/api/v1/me/hoyolab'){await settingsGate;return json(res,{id:cookieSaved||verified?uid(2):null,hoyolab_uid:verified?'123':null,status:verified?'verified':cookieSaved?'pending_verification':'not_configured',setup_complete:verified,updated_at:cookieSaved||verified?hoursAgo(1):null,verification_available:true,redemption_credentials:codeRedemption.redemption_credentials,renewal_credentials:hoyoverseRenewal.renewal_credentials,renewal_rejected:hoyoverseRenewal.renewal_rejected,remedy:hoyoverseRenewal.renewal_rejected?'hoyoverse_login':null});}
    if(p==='/api/v1/me/password'){
     assert.equal(req.method,'PUT');
     if(expirePasswordSession){sessionExpired=true;return json(res,{error:'unauthorized'},401);}
@@ -115,6 +136,18 @@ const server=http.createServer(async(req,res)=>{
    // Intentionally empty/malformed success bodies exercise client-only acknowledgement policy, not the backend JSON contract.
    if(p==='/api/v1/me/hoyolab/cookie'){assert.equal(actor.must_change_password,false);assert.ok(body.cookie.startsWith('ltuid_v2=123;'));cookieSaved=true;res.writeHead(202,{'Content-Type':'application/json'});return res.end('ignored acknowledgement');}
    if(p==='/api/v1/me/hoyolab/sync'){assert.equal(req.method,'POST');assert.deepEqual(body,{});assert.ok(verified);res.writeHead(204);return res.end();}
+   if(p==='/api/v1/me/hoyolab/login'&&req.method==='GET')return json(res,hoyoverseAttempt||hoyoverseNone);
+   if(p==='/api/v1/me/hoyolab/login'&&req.method==='DELETE'){hoyoverseAttempt=null;res.writeHead(204);return res.end();}
+   if(p==='/api/v1/me/hoyolab/login'){assert.equal(req.method,'POST');assert.deepEqual(Object.keys(body).sort(),['account','password']);assert.ok(body.account&&typeof body.password==='string'&&body.password.length>0);hoyoverseRequests.push({path:p,account:body.account});return hoyoverseAnswer(res,'captcha3');}
+   if(p.startsWith('/api/v1/me/hoyolab/login/')){
+    assert.equal(req.method,'POST');hoyoverseRequests.push({path:p,body:p.endsWith('/code')?{code:body.code}:body});
+    if(!hoyoverseAttempt)return json(res,{error:'login_not_started',message:'synthetic static diagnostic',attempt:null},404);
+    if(p==='/api/v1/me/hoyolab/login/captcha'){assert.equal(hoyoverseAttempt.state,'captcha_required');assert.ok(hoyoverseAttempt.captcha,'a result needs a loaded CAPTCHA');assert.equal(body.version,hoyoverseAttempt.captcha.version);assert.equal(body.session_id,hoyoverseAttempt.captcha.session_id);return hoyoverseAnswer(res,hoyoverseAttempt.captcha_for==='email_code'?'email':'linked',hoyoverseAttempt.captcha_for);}
+    if(p==='/api/v1/me/hoyolab/login/captcha/refresh'){assert.deepEqual(body,{});assert.equal(hoyoverseAttempt.state,'captcha_required');return hoyoverseAnswer(res,'captcha3',hoyoverseAttempt.captcha_for);}
+    if(p==='/api/v1/me/hoyolab/login/email'){assert.deepEqual(body,{});assert.equal(hoyoverseAttempt.state,'email_code_required');return hoyoverseAnswer(res,'email','email_code');}
+    if(p==='/api/v1/me/hoyolab/login/code'){assert.deepEqual(Object.keys(body),['code']);assert.match(body.code,/^[A-Za-z0-9]{1,16}$/);assert.equal(hoyoverseAttempt.state,'email_code_required');return hoyoverseAnswer(res,'linked');}
+   }
+   if(p==='/api/v1/me/hoyolab/stoken'){assert.equal(req.method,'DELETE');if(!hoyoverseRenewal.renewal_credentials&&!hoyoverseRenewal.renewal_rejected)return json(res,{error:'not_found',message:'resource not found'},404);hoyoverseRenewal={renewal_credentials:false,renewal_rejected:false};res.writeHead(204);return res.end();}
    if(p==='/api/v1/me/hoyolab/verify'){assert.equal(req.method,'POST');assert.deepEqual(body,{});verified=true;res.writeHead(204);return res.end();}
    if(p==='/api/v1/me/passkeys/options')return json(res,{challenge_id:uid(10),options:{publicKey:{challenge:Buffer.from('synthetic-browser-challenge-32-bytes').toString('base64url'),rp:{id:'localhost',name:'Synthetic UI check'},user:{id:Buffer.from('synthetic-user').toString('base64url'),name:user.username,displayName:user.username},pubKeyCredParams:[{type:'public-key',alg:-7}],timeout:60000,authenticatorSelection:{userVerification:'required',residentKey:'preferred'},attestation:'none'}}});
    if(p==='/api/v1/me/passkeys/verify'){
