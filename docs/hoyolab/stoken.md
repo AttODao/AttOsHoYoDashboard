@@ -35,7 +35,7 @@ hoyolab-auto は2時間ごとにも再発行するが、AHD は拒否のとき�
 
 ### 根拠（公開ソース）
 
-genshin.py commit `beff3b13eebb4ede8947bf3b2aa3f75d4cf85643`。どれも実際の HoYoverse の応答では確かめていない（最終確認のカードで所有者の承認のもと1回だけ確かめる）。
+genshin.py commit `beff3b13eebb4ede8947bf3b2aa3f75d4cf85643`。2026-12-05 に所有者の承認のもと1回だけ本番で確かめた（下の「本番での観測」節）。確かめたのはメール認証の分岐・ログインの成功・`getBySToken` までで、CAPTCHA の分岐と失敗の retcode はまだ実際の応答で見ていない。
 
 | 項目 | 内容 | ソース |
 | --- | --- | --- |
@@ -70,3 +70,25 @@ genshin.py commit `beff3b13eebb4ede8947bf3b2aa3f75d4cf85643`。どれも実際�
 - コードの再送も `-3101` で CAPTCHA を求めることがある。CAPTCHA の結果は「ログインの続き」と「コードの再送の続き」の2通りに送り分ける（API の `captcha_for`）。
 - 「認証コードの期限切れ」を表す retcode はどのソースにもない。AHD は `-3205` だけを `code_wrong` とし、ほかは `upstream_unknown`。試行そのものの期限（10分）を過ぎると `login_not_started` になる。
 - v4 の CAPTCHA は `gt` の値が `captcha_id`（genshin.py のエイリアス）。
+
+## 本番での観測
+
+所有者の承認のもと、所有者本人のアカウントで1回だけ確かめた。AHD はローカルのビルド（コミット `9828f08` のサーバーと UI、一時的な PostgreSQL、合成した AHD 利用者）で、本番のサーバーやデータベースは使っていない。ログインの試行は1回（上限は2回）。交換コードの引き換え・ログインボーナス・そのほかの POST は送っていない。終わったあと、一時的なデータベース・Cookie の暗号鍵・ログ・バイナリを消した。
+
+| 日時（JST） | 内容 | 分かったこと |
+| --- | --- | --- |
+| 2026-12-05、ログインの開始 | AHD の画面からメールアドレスとパスワードで開始。ログ `step="start" outcome="email_required"`（retcode `-3239`）。CAPTCHA（`-3101`）は出なかった。 | 初めての端末ID（`x-rpc-device_id`）では、CAPTCHA がなくてもすぐメール認証を求められる。最初のコードはHoYoverseが自分で送った（再送の要求は送っていない）。 |
+| 同日、約3分後 | メールが届くのが遅く、所有者が気づいたのは約3分後。コードを入れると `step="email_code" outcome="linked"`（21:34:30）。監査 `hoyolab_cookie_verified` と `hoyolab_hoyoverse_login`。連携は `verified`、`renewal_credentials: true`。 | コードの確認・`x-rpc-verify` 付きのログインの送り直し・`getBySToken`（`[2, 4]`）はどれも retcode `0`。発行された `ltoken_v2` と `cookie_token_v2` で2つの本人確認（`account_identity`・`community_identity`）の GET が通り、ロールの同期で2つのゲームアカウント（`os_asia`、`prod_official_asia`）が見つかった。試行の期限（10分）はメールの遅れを入れても足りた。 |
+| 同日、続けて | ローカルのデータベースで保存中の `ltoken_v2` を壊し、原神のステータスの読み取り（`GET /api/v1/game-accounts/{id}/status`）を1回だけ送った。HTTP 200 でデータが返った。ログ `HoYoLAB token renewal trigger="read" outcome="renewed"`、監査 `hoyolab_credentials_renewed`、`renewed_at` が入り、`renewal_rejected: false`。`ahd_hoyolab_token_renewals_total{trigger="read",outcome="renewed"}` が 1。 | HoYoLAB は壊したトークンを Cookie 無効として拒み（AHD が再発行を始めるのは `-100`・`10001`・`-1071` だけ。どの番号だったかはログにない）、`getBySToken` が genshin.py の要求の形で新しいトークンを発行し、1回の送り直しが成功した。 |
+
+- `ahd_hoyoverse_login_retcodes_total` には値がなかった（ログインの要求が断られなかったため）。見た retcode は `-3239`（メール認証）と `0`（コードの確認・ログイン・`getBySToken`・読み取りの送り直し）だけ。
+- サーバーのログを `v2_` で始まる長い値・`ltoken_v2=`・`cookie_token_v2=`・`stoken=`・メールアドレスで検索して、0件だった。
+
+### まだ確かめていないこと
+
+- CAPTCHA（Geetest v3・v4）の分岐。本物の HoYoverse の CAPTCHA の見た目と、CSP が止める v4 のインライン `<style>` と `data:` の画像の影響。
+- 失敗の retcode（`-3004`・`-3208`・`-3203`・`-3202`・`-3205`・`-3206`・`-3102`）と、コードの再送（`createEmailCaptchaByActionTicket`）。
+- 拒否された読み取りの retcode。再発行のログの行には retcode がない。
+- `stoken` 自身の寿命と、`getBySToken` が `stoken` を拒否したときの retcode。
+- 発行された `cookie_token_v2` での交換コードの引き換えと、引き換え・ログインボーナスの経路からの再発行。
+- 新しい端末からのログインを知らせるメールを HoYoverse が送るかどうか。

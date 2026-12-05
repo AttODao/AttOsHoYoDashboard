@@ -41,7 +41,7 @@ HOYOLAB_COOKIE="ltuid_v2=<HoYoLAB UID>; ltoken_v2=<認証トークン>"
 
 Dashboardは新しく登録されたCookieに `stoken`（v2）があれば、同じアカウントの `mid` とともに同じ暗号文に保存し、HoYoLABがトークンを拒否したときにだけ、それから新しい `ltoken_v2` と `cookie_token_v2` を発行してもらう（HoYoverseの `POST https://sg-public-api.hoyoverse.com/account/ma-passport/token/getBySToken`）。受け付ける条件、送る値、本人確認、`stoken` が拒否されたときの扱いと根拠は [`stoken.md`](stoken.md)。
 
-- `stoken` はブラウザの hoyolab.com のCookieにはない（HoYoverseのアプリ用パスワードログインで得る）。今は他で得た `stoken` と `mid` の貼り付けだけを受け付け、AHD自身のHoYoverseログインは次の段階で加わる。
+- `stoken` はブラウザの hoyolab.com のCookieにはない（HoYoverseのアプリ用パスワードログインで得る）。他で得た `stoken` と `mid` の貼り付け（`PUT /me/hoyolab/stoken`）か、AHD自身のHoYoverseログイン（連携タブ）で保存する。2026-12-05 に本番のアカウントで、ログイン（メール認証の分岐）・発行したトークンでの本人確認・拒否された読み取りからの再発行を1回ずつ確かめた（[`stoken.md` の「本番での観測」](stoken.md#本番での観測)）。
 - 読み取り・ログインボーナス・引き換えの要求には `stoken` を送らない。再発行の要求にだけ `stoken`・`mid`・アカウントのIDとMIDを送る（`x-rpc-app_id` と app login の DS はこの要求だけ）。
 - APIは真偽値（`renewal_credentials`・`renewal_rejected`）だけを返す。
 
