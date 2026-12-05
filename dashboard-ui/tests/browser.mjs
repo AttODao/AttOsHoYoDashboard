@@ -1450,11 +1450,11 @@ try{
  const shots=!process.argv.includes('--normal-motion');
  const loginShot=async(name,{dialog=false}={})=>{
   if(!shots)return;
-  for(const [width,theme] of [[1280,'light'],[360,'dark']]){
+  for(const [width,theme] of [[1280,'light'],[1280,'dark'],[360,'light'],[360,'dark']]){
    await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;},theme);
    await page.setViewportSize({width,height:width===360?800:900});await page.waitForTimeout(80);
    if(dialog)await page.locator('dialog[open] .actions').last().evaluate(e=>e.scrollIntoView({block:'end'}));
-   await page.screenshot({path:path.join(root,`target/ui-hoyoverse-${name}-${width}.png`),fullPage:!dialog});
+   await page.screenshot({path:path.join(root,`target/ui-hoyoverse-${name}-${width}-${theme}.png`),fullPage:!dialog});
   }
   await page.evaluate(()=>{document.documentElement.dataset.theme='dark';});
   await page.setViewportSize({width:1280,height:900});await page.waitForTimeout(50);
