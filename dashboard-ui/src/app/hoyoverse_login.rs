@@ -322,16 +322,34 @@ impl Flow {
             }
             "wrong_step" | "login_busy" => match attempt {
                 Some(attempt) => self.waiting(attempt),
-                None => return true,
+                None => {
+                    // Decided once the attempt is read again.
+                    self.captcha_spent = spent;
+                    return true;
+                }
             },
             _ => self.step = Step::Stopped(Stop::Unknown),
         }
-        if spent && !came_with_attempt && matches!(self.step, Step::Captcha(Some(_))) {
-            // The sent result cannot be used again: offer a new check instead.
+        if spent && !came_with_attempt {
+            self.drop_spent_check();
+        }
+        false
+    }
+
+    /// A request failed without a typed answer (the usual error handling shows it).
+    fn request_failed(&mut self) {
+        self.sending = false;
+        if std::mem::take(&mut self.captcha_spent) {
+            self.drop_spent_check();
+        }
+    }
+
+    /// The sent result cannot be used again: offer a new check instead of the shown one.
+    fn drop_spent_check(&mut self) {
+        if matches!(self.step, Step::Captcha(Some(_))) {
             self.captcha_round += 1;
             self.step = Step::Captcha(None);
         }
-        false
     }
 
     /// Applies the attempt read again after a reload, a return to the tab or another
@@ -439,7 +457,7 @@ pub(crate) async fn exchange(
         }
         Err(Refusal::Typed(refusal)) => edit(flow, |flow| flow.refused(refusal)).unwrap_or(false),
         Err(Refusal::Api(error)) => {
-            edit(flow, |flow| flow.sending = false);
+            edit(flow, Flow::request_failed);
             handle_api_error_for(state, generation, error);
             false
         }
@@ -712,6 +730,11 @@ mod tests {
         // A refused reload (nothing sent) keeps the shown check.
         flow.refused(refusal("rate_limited", None));
         assert!(matches!(flow.step, Step::Captcha(Some(_))));
+        // A sent result whose request failed without a typed answer is dropped too.
+        flow.captcha_sent();
+        flow.request_failed();
+        assert_eq!(flow.step, Step::Captcha(None));
+        assert!(!flow.sending);
     }
 
     #[test]
