@@ -75,9 +75,10 @@ struct StartInput {
 }
 
 /// Parses a body that carries a secret (password, code, CAPTCHA result, stoken) without
-/// axum's `Json`, whose rejection text can quote a mistyped value, then overwrites the
-/// received bytes so the plaintext does not stay in memory for the rest of the request.
-/// Hyper's own read buffers are out of reach.
+/// axum's `Json`, whose rejection text can quote a mistyped value. Best effort: when this
+/// handler owns the received bytes alone they are overwritten right after parsing; a body
+/// that still shares hyper's read buffer (the usual single-frame case), hyper's buffers and
+/// serde's scratch space are out of reach and are only freed.
 fn parse_secret<T: DeserializeOwned>(body: Bytes) -> Option<T> {
     match body.try_into_mut() {
         Ok(mut raw) => {
