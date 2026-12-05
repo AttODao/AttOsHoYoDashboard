@@ -1867,7 +1867,7 @@ try{
  // a server without the endpoint says the calendar could not be loaded.
  const genshinRefresh=page.locator('#events-refresh-genshin');
  calendarMode='error';await genshinRefresh.click();
- await genshinEvents.getByText('Could not refresh the calendar. What is shown may be out of date.',{exact:true}).waitFor();
+ await genshinEvents.getByText('Could not refresh the calendar (showing the last one)',{exact:true}).waitFor();
  assert.equal(await genshinTimeline.locator('tr.tl-row').count(),3,'the last timeline stays');
  assert.equal(await genshinEvents.locator('.warning-line[data-status=warn]').count(),1,'a failed refresh over shown content is a warning, not a failed fetch');
  assert.ok(await genshinRefresh.evaluate(button=>button===document.activeElement),'refresh keeps keyboard focus');

@@ -173,16 +173,16 @@ input[type=file]{width:100%;min-width:0;min-height:48px;background:var(--elevate
 .tl-left,.tl-status{white-space:nowrap}
 /* No known period: a label with a dashed marker instead of a bar across the axis. */
 .tl-undated{margin:0 1px;border-left:1px dashed var(--decorative)}
-.event-list{display:grid;gap:24px}
+.event-list{display:grid;gap:16px}
 .event-phase h3{display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:16px}.event-phase h3 svg{flex:none;width:18px;height:18px;color:var(--muted)}.event-phase[data-phase=running] h3 svg{color:var(--game)}
 .event-node{position:relative;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px;margin:0;padding-left:24px;font-size:14px;font-weight:600;color:var(--muted);font-variant-numeric:tabular-nums}
 .event-node::before{content:"";position:absolute;left:2px;top:6px;width:12px;height:12px;box-sizing:border-box;border:2px solid var(--line);border-radius:50%}
 .event-now{color:var(--text)}
 .event-now::before{border-color:var(--cyan);background:var(--cyan)}
 .event-day+.event-day{margin-top:12px}
-.event-cards{position:relative;display:grid;gap:8px;list-style:none;margin:6px 0 0 7px;padding:0 0 0 18px}
+.event-cards{position:relative;display:grid;gap:6px;list-style:none;margin:6px 0 0 7px;padding:0 0 0 18px}
 .event-cards::before{content:"";position:absolute;top:0;bottom:0;left:0;width:2px;border-radius:1px;background:var(--decorative)}
-.event-card{min-width:0;padding:12px 14px;border:1px solid var(--decorative);border-radius:10px;background:#FFFFFF0A}
+.event-card{min-width:0;padding:10px 12px;border:1px solid var(--decorative);border-radius:10px;background:#FFFFFF0A}
 .event-card>:not(.calendar-head){margin-left:30px}.event-meta{display:flex;flex-wrap:wrap;align-items:center;gap:2px 14px;margin-top:4px;margin-bottom:0}.event-kind{margin-top:2px;color:var(--muted)}.event-card[data-banner=true] .event-kind{color:var(--game)}
 .event-period{margin:4px 0 0;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
 .event-none{margin:6px 0 0 24px;font-size:14px;color:var(--muted)}

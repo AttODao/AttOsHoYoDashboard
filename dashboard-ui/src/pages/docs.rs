@@ -2,7 +2,7 @@ use super::shell::{CONTENT_ID, Header, SkipLink, Status};
 use crate::app::data::load_docs;
 use crate::app::preferences::use_preferences;
 use crate::app::state::AppState;
-use crate::components::{Card, CardContent, CardDescription, CardHeader};
+use crate::components::{Card, CardContent};
 use dioxus::prelude::*;
 use serde_json::Value;
 
@@ -21,7 +21,6 @@ pub(in crate::app) fn DocsPage(mut state: Signal<AppState>) -> Element {
             div { class: "page-stack",
                 h1 { {ui.text("docs.title")} }
                 Card {
-                    CardHeader { CardDescription { {ui.text("docs.description")} } }
                     CardContent {
                         if let Some(error) = &state.read().openapi_error { p { class: "warning", {ui.text(error)} } }
                         if let Some(doc) = doc {
