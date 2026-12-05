@@ -3,6 +3,7 @@
 //! section (never in a dialog: Geetest's popup must stay above the page), and the advanced
 //! stoken paste. `app::hoyoverse_login` holds the steps and the requests.
 use super::common::{ConfirmDialog, Field, PasswordInput, focus_element};
+use super::disclosure::HelpTip;
 use super::icons::{Glyph, Icon, Status, StatusMark};
 use crate::app::actions::{handle_api_error_for, spawn_action};
 use crate::app::captcha::{CaptchaEvent, use_captcha};
@@ -74,6 +75,9 @@ pub(super) fn RenewalSection(
     rejected_at: Option<String>,
     disabled: bool,
     verify_next: bool,
+    /// The section's card class in the settings grid ("panel"), empty in onboarding.
+    #[props(default)]
+    card: &'static str,
 ) -> Element {
     let ui = use_preferences();
     let mut flow = use_signal(Flow::default);
@@ -104,11 +108,25 @@ pub(super) fn RenewalSection(
         focus_heading.set(true);
     };
     let active = flow.read().active();
+    // The login steps take the whole row of the settings grid while they run.
+    let wide = if active && !card.is_empty() {
+        "wide"
+    } else {
+        ""
+    };
+    let class = [card, wide, "renewal-section page-stack"]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     rsx! {
-        section { class: "renewal-section page-stack", "aria-labelledby": HEADING_ID,
-            h3 { id: HEADING_ID, class: "icon-title", tabindex: "-1",
-                Glyph { icon: Icon::Key }
-                span { {ui.text("hoyolab.renewal_title")} }
+        section { class, "aria-labelledby": HEADING_ID,
+            div { class: "card-head",
+                h3 { id: HEADING_ID, class: "icon-title", tabindex: "-1",
+                    Glyph { icon: Icon::Key }
+                    span { {ui.text("hoyolab.renewal_title")} }
+                }
+                HelpTip { id: "renewal-help", label: ui.text("hoyolab.renewal_title"), {ui.text("hoyolab.renewal_help")} }
             }
             if active {
                 LoginFlow { state, flow, linked_uid: linked_uid.clone(), onstep: move |_| focus_heading.set(true) }
@@ -155,9 +173,8 @@ fn RenewalIdle(
                     div { class: "notice-body", p { "{failed_note}" } }
                 }
             },
-            Renewal::On => rsx! { p { class: "field-hint", {ui.text("hoyolab.renewal_on_note")} } },
-            Renewal::Off => rsx! { p { class: "field-hint", {ui.text("hoyolab.renewal_intro")} } },
-            Renewal::Unlinked => rsx! { p { class: "field-hint", {ui.text("hoyolab.renewal_nolink_note")} } },
+            // What renewal does sits behind the heading's (?); the status row shows the state.
+            Renewal::On | Renewal::Off | Renewal::Unlinked => rsx! {},
         }
         div { class: "button-row",
             Button { id: "hoyoverse-login", variant: login_variant, r#type: "button", disabled, onclick: move |_| if !disabled { onlogin.call(()) },
@@ -226,9 +243,6 @@ fn LoginFlow(
                         if mark == Mark::Done { span { class: "visually-hidden", {ui.text("auth.step_done")} } }
                     }
                 }
-            }
-            if current.optional_note() {
-                p { class: "field-hint step-optional", {ui.text("hoyoverse.optional_steps")} }
             }
         }
         match current.step.clone() {
@@ -358,10 +372,11 @@ fn AccountStep(state: Signal<AppState>, flow: Signal<Flow>, linked_uid: Option<S
     let password = use_signal(String::new);
     let current = flow.read().clone();
     let password_wrong = current.problem == Some(Problem::Password);
-    let hint = match linked_uid.as_deref() {
-        Some(uid) => ui.format("hoyoverse.account_hint", &[("uid", uid)]),
-        None => ui.text("hoyoverse.account_hint_nolink").to_owned(),
-    };
+    // Only a linked account can be refused for being another one: then the hint says which.
+    let hint = linked_uid
+        .as_deref()
+        .map(|uid| ui.format("hoyoverse.account_hint", &[("uid", uid)]));
+    let account_described = hint.is_some().then_some("login-account-hint");
     let describedby = if password_wrong {
         "login-privacy login-password-error"
     } else {
@@ -407,9 +422,9 @@ fn AccountStep(state: Signal<AppState>, flow: Signal<Flow>, linked_uid: Option<S
             }
             Field { id: "login-email", label: ui.text("hoyoverse.email"),
                 input { id: "login-email", r#type: "email", autocomplete: "username", inputmode: "email", spellcheck: "false",
-                    "aria-describedby": "login-account-hint", value: "{account}", oninput: move |event| account.set(event.value()),
+                    "aria-describedby": account_described, value: "{account}", oninput: move |event| account.set(event.value()),
                 }
-                p { id: "login-account-hint", class: "field-hint", "{hint}" }
+                if let Some(hint) = hint { p { id: "login-account-hint", class: "field-hint", "{hint}" } }
             }
             Field { id: "login-password", label: ui.text("hoyoverse.password"),
                 PasswordInput { id: "login-password", value: password, autocomplete: "current-password", describedby: describedby.to_owned(), invalid: password_wrong }
@@ -462,13 +477,12 @@ fn CaptchaStep(
     rsx! {
         div { class: "form-stack",
             ProblemNotice { problem: current.problem.clone() }
-            p { {ui.text("hoyoverse.captcha_body")} }
+            p { class: "card-head",
+                span { {ui.text("hoyoverse.captcha_body")} }
+                HelpTip { id: "captcha-help", label: ui.text("hoyoverse.captcha_title"), {ui.text("hoyoverse.captcha_source")} }
+            }
             if let Some(challenge) = challenge {
                 CaptchaBox { key: "{current.captcha_round}", state, flow, challenge }
-            }
-            p { class: "field-hint icon-hint",
-                Glyph { icon: Icon::Info }
-                span { {ui.text("hoyoverse.captcha_source")} }
             }
             Sending { sending: current.sending }
             div { class: "button-row",
@@ -778,7 +792,11 @@ fn AdvancedFold(state: Signal<AppState>, disabled: bool) -> Element {
     let mut checked = use_signal(|| false);
     let mut mid_refused = use_signal(|| false);
     let format_wrong = checked() && !stoken_format_ok(&stoken());
-    let stoken_described = "stoken-hint stoken-format";
+    let stoken_described = if format_wrong {
+        "stoken-hint stoken-format"
+    } else {
+        "stoken-hint"
+    };
     let mid_described = mid_refused().then_some("stoken-mid-error");
     let mut save = move || {
         checked.set(true);
@@ -830,7 +848,7 @@ fn AdvancedFold(state: Signal<AppState>, disabled: bool) -> Element {
                 p { id: "stoken-hint", class: "field-hint", {ui.text("hoyolab.advanced_hint")} }
                 Field { id: "stoken-value", label: ui.text("hoyolab.stoken"),
                     PasswordInput { id: "stoken-value", value: stoken, autocomplete: "off", describedby: stoken_described.to_owned(), invalid: format_wrong }
-                    p { id: "stoken-format", class: if format_wrong { "field-error" } else { "field-hint" }, {ui.text("hoyolab.stoken_format")} }
+                    if format_wrong { p { id: "stoken-format", class: "field-error", {ui.text("hoyolab.stoken_format")} } }
                 }
                 Field { id: "stoken-mid", label: ui.text("hoyolab.mid"),
                     input { id: "stoken-mid", r#type: "text", autocomplete: "off", spellcheck: "false",
@@ -841,7 +859,6 @@ fn AdvancedFold(state: Signal<AppState>, disabled: bool) -> Element {
                         p { id: "stoken-mid-error", class: "field-error", role: "alert", {ui.text("hoyolab.mid_mismatch")} }
                     }
                 }
-                p { class: "field-hint", {ui.text("hoyolab.stoken_check_note")} }
                 div { class: "button-row",
                     Button { id: "stoken-save", variant: ButtonVariant::Secondary, r#type: "submit", disabled: disabled || stoken().trim().is_empty(),
                         {ui.text("hoyolab.stoken_save")}

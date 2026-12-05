@@ -2,6 +2,7 @@
 //! file after a preview of every change. The server validates and applies; this page only
 //! reads the chosen file, shows the plan and asks before applying it.
 use super::common::{Field, focus_element, game_name};
+use super::disclosure::HelpTip;
 use super::notifications::kind_label;
 use crate::app::actions::{handle_api_error_for, spawn_action, spawn_root};
 use crate::app::preferences::{Preferences, use_preferences};
@@ -27,17 +28,21 @@ pub(super) fn TransferPage(state: Signal<AppState>) -> Element {
     let mut planned = use_signal(|| None::<Planned>);
     let mut read_error = use_signal(|| None::<&'static str>);
     let mut checking = use_signal(|| false);
-    let described = if read_error().is_some() {
-        "settings-file-hint settings-file-error"
+    let described = read_error().is_some().then_some("settings-file-error");
+    // The preview lists every change: it takes the whole row while it is shown.
+    let import_class = if planned.read().is_some() {
+        "panel page-stack wide"
     } else {
-        "settings-file-hint"
+        "panel page-stack"
     };
     rsx! {
-        div { class: "page-stack",
+        div { class: "settings-grid",
             h2 { {ui.text("settings.transfer")} }
             section { class: "panel page-stack",
-                h3 { {ui.text("transfer.export_title")} }
-                p { class: "field-hint", {ui.text("transfer.export_hint")} }
+                div { class: "card-head",
+                    h3 { {ui.text("transfer.export_title")} }
+                    HelpTip { id: "transfer-export-help", label: ui.text("transfer.export_title"), {ui.text("transfer.export_hint")} }
+                }
                 div { class: "button-row",
                     Button { id: "transfer-download", variant: ButtonVariant::Secondary, r#type: "button", onclick: move |_| {
                         spawn_action(state, move |generation| async move {
@@ -56,9 +61,8 @@ pub(super) fn TransferPage(state: Signal<AppState>) -> Element {
                     }, {ui.text("transfer.download")} }
                 }
             }
-            section { class: "panel page-stack",
+            section { class: import_class,
                 h3 { {ui.text("transfer.import_title")} }
-                p { id: "settings-file-hint", class: "field-hint", {ui.text("transfer.import_hint")} }
                 Field { id: FILE_INPUT, label: ui.text("transfer.file_label"),
                     input { id: FILE_INPUT, r#type: "file", accept: "application/json,.json",
                         "aria-describedby": described,

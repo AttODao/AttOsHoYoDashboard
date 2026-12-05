@@ -24,6 +24,9 @@ pub(super) enum Icon {
     Refresh,
     Calendar,
     Chevron,
+    // A bare question mark: the (?) help button (`pages::disclosure::HelpTip`) draws the circle
+    // as its border, so it never reads as the unknown status (a question mark in a circle).
+    Help,
     // Settings and administration: tabs, notice kinds and the per-user actions.
     Bell,
     Shield,
@@ -107,6 +110,7 @@ impl Icon {
             // A calendar page with two period bars: the events timeline.
             Self::Calendar => "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4M7 14h6M11 17h6",
             Self::Chevron => "M9 6l6 6-6 6",
+            Self::Help => "M8.5 9a3.5 3.5 0 1 1 5.2 3.1c-1.1.6-1.7 1.3-1.7 2.6v.3M12 18.5h.01",
             Self::Bell => "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15ZM10 20.5a2 2 0 0 0 4 0",
             Self::Shield => "M12 3 4.5 6v5.5c0 4.5 3 8 7.5 9.5 4.5-1.5 7.5-5 7.5-9.5V6Z",
             // The shield struck through: taking the administrator role away.
@@ -330,7 +334,7 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    const ALL: [Icon; 58] = [
+    const ALL: [Icon; 59] = [
         Icon::Home,
         Icon::Menu,
         Icon::Close,
@@ -347,6 +351,7 @@ mod tests {
         Icon::Refresh,
         Icon::Calendar,
         Icon::Chevron,
+        Icon::Help,
         Icon::Bell,
         Icon::Shield,
         Icon::ShieldOff,

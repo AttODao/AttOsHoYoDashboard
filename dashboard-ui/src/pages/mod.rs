@@ -17,6 +17,7 @@ mod dashboard;
 mod deletion;
 #[cfg(feature = "mobile")]
 mod device_notifications;
+mod disclosure;
 pub(super) mod docs;
 mod event_list;
 mod event_timeline;

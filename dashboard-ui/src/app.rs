@@ -12,6 +12,7 @@ mod home_widgets;
 mod hoyoverse_login;
 mod navigation;
 mod preferences;
+mod sections;
 mod server;
 mod session;
 mod settings_file;

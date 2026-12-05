@@ -69,6 +69,18 @@ pub(crate) fn set_value(id: &str, value: &str) {
     ));
 }
 
+/// Shifts a just-opened popover sideways (CSSOM `translate`, allowed under the CSP) so it
+/// stays inside the WebView with an 8px margin (see `pages::disclosure::keep_in_view`).
+pub(crate) fn keep_in_view(id: &str) {
+    let _ = document::eval(&format!(
+        "const e = document.getElementById({}); if (e) {{ e.style.removeProperty('translate'); \
+         const r = e.getBoundingClientRect(), w = document.documentElement.clientWidth; \
+         let dx = 0; if (r.right > w - 8) dx = w - 8 - r.right; if (r.left + dx < 8) dx = 8 - r.left; \
+         if (dx) e.style.setProperty('translate', dx + 'px 0'); }}",
+        quoted(id)
+    ));
+}
+
 /// An open native `<dialog>`: Escape, backdrop clicks, `close` and (while `back_closes`)
 /// Android's Back key report through `onclose`; dropping it closes the dialog and restores
 /// scroll and focus.

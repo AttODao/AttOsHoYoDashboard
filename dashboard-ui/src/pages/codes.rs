@@ -2,9 +2,8 @@
 //! notices, the code list status, a mode per game UID with its last result and per-game
 //! summary chips, code entry with redeem now, and the redemption history.
 //! `app::codes` holds the reads, the actions and the rules.
-use super::common::{
-    Field, HintFold, LoadError, ModalDialog, Skeleton, WarningLine, game_name, reset_value,
-};
+use super::common::{Field, LoadError, ModalDialog, Skeleton, WarningLine, game_name, reset_value};
+use super::disclosure::{Fold, HelpTip};
 use super::icons::{Glyph, Icon, NamedIcon, Status, StatusMark};
 use crate::app::actions::spawn_action;
 use crate::app::codes::{
@@ -23,7 +22,8 @@ use dioxus::prelude::*;
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
-const AUTO_HINT_ID: &str = "auto-needs-cookie";
+/// The Cookie notice's sentence, which also says why "auto" cannot be chosen.
+const AUTO_HINT_ID: &str = "codes-cookie-body";
 
 #[component]
 pub(super) fn CodesPage(state: Signal<AppState>) -> Element {
@@ -38,16 +38,18 @@ pub(super) fn CodesPage(state: Signal<AppState>) -> Element {
     let unlinked = read.codes_unlinked;
     drop(read);
     rsx! {
-        section { class: "panel page-stack codes-page",
+        // Notices and the list status across the row, a card per game side by side, then
+        // code entry and the history across the whole row.
+        div { class: "settings-grid codes-page",
             h2 { {ui.text("codes.tab")} }
             if failed {
-                LoadError { state, message: ui.text("codes.load_failed") }
+                div { class: "wide", LoadError { state, message: ui.text("codes.load_failed") } }
             } else if unlinked {
-                NoLink { state }
+                section { class: "panel wide", NoLink { state } }
             } else if let (Some(settings), Some(catalogue), Some(redemption)) = loaded {
                 CodesBody { state, settings, catalogue, redemption }
             } else {
-                Skeleton { label: ui.text("codes.loading"), rows: 4 }
+                section { class: "panel wide", Skeleton { label: ui.text("codes.loading"), rows: 4 } }
             }
         }
     }
@@ -59,7 +61,6 @@ fn NoLink(state: Signal<AppState>) -> Element {
     rsx! {
         div { class: "page-stack",
             h3 { {ui.text("codes.nolink_title")} }
-            p { class: "field-hint", {ui.text("codes.nolink_body")} }
             div { class: "button-row",
                 Button { r#type: "button", onclick: move |_| set_page(state, Page::Link),
                     Glyph { icon: Icon::Link }
@@ -121,19 +122,18 @@ fn CodesBody(
     }));
     rsx! {
         if stopped {
-            div { class: "notice with-icon", role: "status",
+            div { class: "notice with-icon wide", role: "status",
                 Glyph { icon: Icon::Ban }
                 div { class: "notice-body",
                     strong { {ui.text("codes.admin_stopped_title")} }
-                    p { {ui.text("codes.admin_stopped_body")} }
                 }
             }
         } else if !credentials {
-            div { class: "notice with-icon", role: "status", id: "codes-cookie-notice",
+            div { class: "notice with-icon wide", role: "status", id: "codes-cookie-notice",
                 Glyph { icon: Icon::Link }
                 div { class: "notice-body",
                     strong { {ui.text("codes.cookie_reregister_title")} }
-                    p { {ui.text("codes.cookie_reregister_body")} }
+                    p { id: AUTO_HINT_ID, {ui.text("codes.cookie_reregister_body")} }
                 }
                 div { class: "button-row",
                     Button { variant: ButtonVariant::Secondary, r#type: "button", onclick: move |_| set_page(state, Page::Link),
@@ -145,7 +145,7 @@ fn CodesBody(
         }
         match action.as_deref() {
             Some("cookie_invalid") if renewal_failed => rsx! {
-                div { class: "warning with-icon notice error", role: "alert", id: "codes-action",
+                div { class: "warning with-icon notice error wide", role: "alert", id: "codes-action",
                     Glyph { icon: Icon::Failed }
                     div { class: "notice-body",
                         strong { {ui.text("codes.action_renewal_title")} }
@@ -164,7 +164,7 @@ fn CodesBody(
                 }
             },
             Some("cookie_invalid") => rsx! {
-                div { class: "warning with-icon notice error", role: "alert", id: "codes-action",
+                div { class: "warning with-icon notice error wide", role: "alert", id: "codes-action",
                     Glyph { icon: Icon::Failed }
                     div { class: "notice-body",
                         strong { {ui.text("codes.action_cookie_title")} }
@@ -188,7 +188,7 @@ fn CodesBody(
                 }
             },
             Some(_) => rsx! {
-                div { class: "warning with-icon notice warn", role: "alert", id: "codes-action",
+                div { class: "warning with-icon notice warn wide", role: "alert", id: "codes-action",
                     Glyph { icon: Icon::Warning }
                     div { class: "notice-body",
                         strong { {ui.text("codes.action_captcha_title")} }
@@ -206,18 +206,16 @@ fn CodesBody(
             },
             None => rsx! {},
         }
-        if !stopped { CatalogueLine { catalogue: catalogue.clone() } }
-        HintFold { title: ui.text("codes.about_title"),
-            p { class: "field-hint", {ui.text("codes.about_source")} }
-            p { class: "field-hint", {ui.text("codes.about_modes")} }
-            p { class: "field-hint", {ui.text("codes.about_rewards")} }
+        div { class: "catalogue-row wide",
+            if !stopped { CatalogueLine { catalogue: catalogue.clone() } }
+            HelpTip { id: "codes-about", label: ui.text("codes.about_title"),
+                {ui.text("codes.about_source")}
+                br {}
+                {ui.text("codes.about_modes")}
+            }
         }
-        if !credentials {
-            p { class: "field-hint", id: AUTO_HINT_ID, {ui.text("codes.auto_needs_cookie_hint")} }
-        }
-        div { class: "form-grid",
             for game in games.clone() {
-                div { key: "{game}", class: "form-stack reward-card {game}",
+                section { key: "{game}", class: "panel form-stack reward-card {game}",
                     div { class: "game-head",
                         h3 { class: "icon-title",
                             if let Some(mark) = Icon::game_mark(game) { Glyph { icon: mark } }
@@ -233,11 +231,8 @@ fn CodesBody(
                     }
                 }
             }
-        }
-        hr { class: "divider" }
         ManualEntry { state, settings: settings.clone(), games, stopped, credentials, action: action.is_some(), pending: redemption.pending, bulk: redemption.bulk.clone() }
-        hr { class: "divider" }
-        History { state, rows: rows.clone() }
+        section { class: "panel wide", History { state, rows: rows.clone() } }
     }
 }
 
@@ -358,7 +353,7 @@ fn ModeField(
         div { class: "form-stack",
             Field { id: element.clone(), label,
                 select { id: element.clone(), value: setting.mode.clone(), disabled: stopped,
-                    "aria-describedby": (!credentials).then_some(AUTO_HINT_ID),
+                    "aria-describedby": (!credentials && !stopped).then_some(AUTO_HINT_ID),
                     onchange: move |event| {
                         let mode = event.value();
                         let element = written.clone();
@@ -421,11 +416,9 @@ fn ManualEntry(
         .collect();
     let blocked = blocked_reason(stopped, credentials, action);
     let disabled = blocked.is_some();
-    let described = if invalid() {
-        "codes-manual-hint codes-manual-error"
-    } else {
-        "codes-manual-hint"
-    };
+    // The format rule shows only once a code was refused (as the error); the placeholder
+    // shows what a code looks like.
+    let described = (invalid() && !disabled).then_some("codes-manual-error");
     let redeem_blocked = if stopped {
         Some("codes.manual_blocked_admin")
     } else if !credentials {
@@ -461,7 +454,7 @@ fn ManualEntry(
         });
     };
     rsx! {
-        section { class: "page-stack", "aria-labelledby": "codes-manual-title",
+        section { class: "panel page-stack wide", "aria-labelledby": "codes-manual-title",
             h3 { id: "codes-manual-title", {ui.text("codes.manual_title")} }
             form { class: "manual-form", novalidate: true,
                 onsubmit: move |event| { event.prevent_default(); if !disabled { submit(); } },
@@ -504,16 +497,18 @@ fn ManualEntry(
                     aria_describedby: blocked.map(|_| "codes-manual-blocked"),
                     {ui.text("codes.manual_submit")}
                 }
-                div { class: "manual-notes",
-                    p { id: "codes-manual-hint", class: "field-hint", {ui.text("codes.manual_hint")} }
-                    if invalid() && !disabled {
-                        p { id: "codes-manual-error", class: "field-error", {ui.text("codes.manual_error_format")} }
-                    }
-                    if let Some(reason) = blocked {
-                        p { id: "codes-manual-blocked", class: "field-hint", {ui.text(reason)} }
+                if (invalid() && !disabled) || blocked.is_some() {
+                    div { class: "manual-notes",
+                        if invalid() && !disabled {
+                            p { id: "codes-manual-error", class: "field-error", {ui.text("codes.manual_error_format")} }
+                        }
+                        if let Some(reason) = blocked {
+                            p { id: "codes-manual-blocked", class: "field-hint", {ui.text(reason)} }
+                        }
                     }
                 }
             }
+            div { class: "code-actions",
             div { class: "redeem-now",
                 Button { id: "codes-redeem-now", variant: ButtonVariant::Secondary, r#type: "button",
                     disabled: redeem_blocked.is_some(), aria_describedby: redeem_blocked.map(|_| "codes-redeem-now-hint"),
@@ -528,6 +523,7 @@ fn ManualEntry(
                 }
             }
             BulkRedeem { state, candidates: bulk, stopped, credentials, action }
+            }
         }
     }
 }
@@ -687,33 +683,48 @@ fn BulkChoice(candidate: BulkCandidate, chosen: Signal<BTreeSet<Uuid>>) -> Eleme
     }
 }
 
+/// The redemption history, folded (`Fold`, closed by default) behind its title and the
+/// number of rows; the game filter and Refresh sit at the top of the opened section. With
+/// nothing recorded it is one visible line under the title, without a fold.
 #[component]
 fn History(state: Signal<AppState>, rows: Vec<CodeRow>) -> Element {
     let ui = use_preferences();
     let mut filter = use_signal(String::new);
     let mut limit = use_signal(|| HISTORY_PAGE);
+    let total = rows.len();
     let shown: Vec<CodeRow> = rows
         .into_iter()
         .filter(|row| filter().is_empty() || row.game_kind == filter())
         .collect();
     let rest = shown.len().saturating_sub(limit());
-    rsx! {
-        section { class: "page-stack",
-            div { class: "row",
-                h3 { {ui.text("codes.history_title")} }
-                div { class: "history-tools",
-                    label { class: "visually-hidden", r#for: "codes-history-game", {ui.text("codes.filter_game")} }
-                    select { id: "codes-history-game", value: filter(),
-                        onchange: move |event| { filter.set(event.value()); limit.set(HISTORY_PAGE); },
-                        option { value: "", {ui.text("codes.all_games")} }
-                        option { value: "genshin", {game_name("genshin", ui)} }
-                        option { value: "starrail", {game_name("starrail", ui)} }
-                    }
-                    Button { id: "codes-refresh", r#type: "button", variant: ButtonVariant::Secondary, onclick: move |_| {
-                        spawn_action(state, move |_| async move { load_codes(state).await; });
-                    }, {ui.text("codes.refresh")} }
-                }
+    let tools = rsx! {
+        div { class: "history-tools",
+            label { class: "visually-hidden", r#for: "codes-history-game", {ui.text("codes.filter_game")} }
+            select { id: "codes-history-game", value: filter(),
+                onchange: move |event| { filter.set(event.value()); limit.set(HISTORY_PAGE); },
+                option { value: "", {ui.text("codes.all_games")} }
+                option { value: "genshin", {game_name("genshin", ui)} }
+                option { value: "starrail", {game_name("starrail", ui)} }
             }
+            Button { id: "codes-refresh", r#type: "button", variant: ButtonVariant::Secondary, onclick: move |_| {
+                spawn_action(state, move |_| async move { load_codes(state).await; });
+            }, {ui.text("codes.refresh")} }
+        }
+    };
+    if total == 0 {
+        return rsx! {
+            div { class: "page-stack",
+                div { class: "row",
+                    h3 { {ui.text("codes.history_title")} }
+                    {tools}
+                }
+                p { id: "codes-history-empty", {ui.text("codes.history_empty")} }
+            }
+        };
+    }
+    rsx! {
+        Fold { section: "settings/codes/history", title: ui.text("codes.history_title").to_owned(), count: total, class: "history-fold",
+            {tools}
             if shown.is_empty() {
                 p { id: "codes-history-empty", {ui.text("codes.history_empty")} }
             } else {

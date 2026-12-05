@@ -2,6 +2,7 @@ use super::admin_codes::AdminCodesCard;
 use super::common::{
     ConfirmDialog, Field, LoadError, ModalDialog, PasswordInput, Skeleton, game_name,
 };
+use super::disclosure::Fold;
 use super::hoyolab::link_status;
 use super::icons::{Glyph, Icon, Status, StatusMark};
 use super::notifications::AdminChannelCard;
@@ -94,8 +95,10 @@ fn AdminCard(state: Signal<AppState>) -> Element {
     let users = state.read().admin_users.clone().unwrap_or_default();
     let shown = visible_users(&users, &search(), attention_only());
     let attention = users.iter().filter(|user| needs_attention(user)).count();
+    // The rule shows only as the error once the typed name breaks it.
+    let username_error = !username.read().is_empty() && !username_ok(&username.read());
     let mut create = move |_: ()| {
-        if !is_admin(state) || state.read().busy || username.read().is_empty() {
+        if !is_admin(state) || state.read().busy || !username_ok(&username.read()) {
             return;
         }
         result.set(None);
@@ -138,26 +141,17 @@ fn AdminCard(state: Signal<AppState>) -> Element {
         });
     };
     rsx! {
-        div { class: "page-stack",
-            Card {
-                CardHeader { CardTitle { {prefs.text("admin.create_user")} } }
-                CardContent {
-                    form { class: "form-stack", onsubmit: move |event| { event.prevent_default(); create(()); },
-                        Field { id: "admin-create-username", label: prefs.text("admin.username"),
-                            input { id: "admin-create-username", autocomplete: "off", maxlength: "64", "aria-describedby": "admin-create-username-hint", value: "{username}", oninput: move |event| username.set(event.value()) }
-                            p { id: "admin-create-username-hint", class: "field-hint", {prefs.text("admin.username_rules")} }
-                        }
-                        Button { r#type: "submit", disabled: username.read().is_empty(), {prefs.text("admin.create_user_2")} }
-                    }
-                }
-            }
-            Card {
+        // Users and the audit log across the row (folded); the short cards side by side below.
+        div { class: "settings-grid three",
+            Card { class: "wide",
                 CardHeader { CardTitle { {prefs.text("admin.manage_users")} } }
                 CardContent { class: "form-stack",
                     if state.read().admin_error.is_some() { LoadError { state, message: prefs.text("admin.could_not_load_users") } }
                     else if state.read().admin_users.is_none() { Skeleton { label: prefs.text("admin.loading_users") } }
                     else if users.is_empty() { p { {prefs.text("admin.no_users")} } }
                     else {
+                        Fold { section: "admin/users", title: prefs.text("settings.list").to_owned(), count: users.len(),
+                            aside: (attention > 0).then(|| format!("{} {attention}", prefs.text("admin.needs_attention"))),
                         div { class: "admin-filters",
                             div { class: "admin-search",
                                 label { r#for: "admin-search", {prefs.text("admin.search_users")} }
@@ -185,10 +179,26 @@ fn AdminCard(state: Signal<AppState>) -> Element {
                                 }
                             }
                         }
+                        }
                     }
                 }
             }
             AuditCard { state }
+            Card {
+                CardHeader { CardTitle { {prefs.text("admin.create_user")} } }
+                CardContent {
+                    form { class: "form-stack", onsubmit: move |event| { event.prevent_default(); create(()); },
+                        Field { id: "admin-create-username", label: prefs.text("admin.username"),
+                            input { id: "admin-create-username", autocomplete: "off", maxlength: "64",
+                                "aria-describedby": username_error.then_some("admin-create-username-error"),
+                                "aria-invalid": if username_error { "true" } else { "false" },
+                                value: "{username}", oninput: move |event| username.set(event.value()) }
+                            if username_error { p { id: "admin-create-username-error", class: "field-error", {prefs.text("admin.username_rules")} } }
+                        }
+                        Button { r#type: "submit", disabled: username.read().is_empty() || username_error, {prefs.text("admin.create_user_2")} }
+                    }
+                }
+            }
             AdminCodesCard { state }
             AdminChannelCard { state }
             if result.read().as_ref().is_some_and(|value| value.generation == generation) {
@@ -204,14 +214,18 @@ fn AuditCard(state: Signal<AppState>) -> Element {
     let prefs = use_preferences();
     let rows = state.read().admin_audit.clone();
     let more = state.read().admin_audit_more;
+    let loaded = rows.as_ref().map_or(0, Vec::len);
     rsx! {
-        Card {
+        Card { class: "wide",
             CardHeader { CardTitle { {prefs.text("admin.audit_log")} } }
             CardContent { class: "form-stack",
                 if let Some(error) = state.read().admin_audit_error.clone() { LoadError { state, message: prefs.text(&error) } }
                 if let Some(rows) = rows {
                     if rows.is_empty() { p { {prefs.text("admin.no_audit_entries")} } }
                     else {
+                        // The loaded entries; with older ones still on the server the count says "+".
+                        Fold { section: "admin/audit", title: prefs.text("settings.list").to_owned(),
+                            count: (!more).then_some(loaded), aside: more.then(|| format!("{loaded}+")),
                         div { class: "table-wrap", role: "region", tabindex: "0", "aria-label": prefs.text("admin.audit_log"),
                             table { class: "audit-log",
                                 thead { tr {
@@ -229,6 +243,7 @@ fn AuditCard(state: Signal<AppState>) -> Element {
                             Button { variant: ButtonVariant::Secondary, r#type: "button", onclick: move |_| {
                                 spawn_action(state, move |_| async move { load_admin_audit(state, true).await; });
                             }, {prefs.text("admin.load_older")} }
+                        }
                         }
                     }
                 } else if state.read().admin_audit_error.is_none() {
@@ -602,6 +617,15 @@ fn needs_attention(user: &UserView) -> bool {
 }
 
 /// Rows matching the name search and, when asked, only those needing attention.
+/// The server's username rule (`auth::accounts::validate_username`): 1 to 64 ASCII letters,
+/// digits, `.`, `_` or `-`.
+fn username_ok(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
 fn visible_users(users: &[UserView], search: &str, attention_only: bool) -> Vec<UserView> {
     let needle = search.trim().to_lowercase();
     users
@@ -739,6 +763,16 @@ fn CredentialDialog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usernames_follow_the_server_rule() {
+        assert!(username_ok("synthetic.user_1-a"));
+        assert!(username_ok(&"a".repeat(64)));
+        assert!(!username_ok(""));
+        assert!(!username_ok(&"a".repeat(65)));
+        assert!(!username_ok("with space"));
+        assert!(!username_ok("caf\u{e9}"));
+    }
 
     fn user(id: u128, active: bool, is_admin: bool) -> UserView {
         UserView {

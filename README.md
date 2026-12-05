@@ -215,14 +215,16 @@ web版からの変更点（除外した機能とその方法、画面ごとの�
 | `dashboard-ui/src/app/hoyoverse_login.rs` | AHDからのHoYoverseログインの画面側：`/me/hoyolab/login*` の応答と型付きの誤りの読み取り、画面の手順（ログイン情報・確認・メールのコード・完了・止まった）と問題の決め方、進行表示（HoYoverseが求めた手順だけ）、要求（`state.busy` を持たない）。パスワードは開始の要求に一度渡すだけで持たない。テストあり |
 | `dashboard-ui/src/app/captcha.rs` | HoYoverseログインのCAPTCHAの手順のGeetestの部品：web版は同じOriginの `assets/hoyoverse-captcha.js` を読み込んで `ahd-captcha` イベントを `browser::listen` で受け、アプリは同じファイルを `mobile::dom::Captcha` で評価する。部品の結果だけをRustへ渡し、AHDは解かない |
 | `dashboard-ui/src/app/codes.rs` | 交換コード：設定タブの読み込み（引き換えの状態・コードの一覧・UIDごとのモード・履歴をまとめて反映）と操作（モードの保存・コードの入力・今すぐ引き換え）、管理者の設定の読み込みと保存、ダッシュボードのヒントの読み込み、共通の規則（履歴の行、ゲームごとの要約のチップの数え方、ヒント、入力したコードの検査、報酬の文）。テストあり |
-| `dashboard-ui/src/pages/hoyolab.rs` | 設定 › HoYoLAB連携（`/settings/link`）と初期設定のCookieの手順：手順の注記、状態の値（Cookieの自動更新とその最終日時を含む）、自動更新の区画、Cookieを貼り付けて登録（自動更新が使える間は畳み、「UIDを同期」は外に出す）、Cookie削除（`stoken` があれば確認文を替える） |
+| `dashboard-ui/src/pages/hoyolab.rs` | 設定 › HoYoLAB連携（`/settings/link`）と初期設定のCookieの手順：連携の状態（手順の注記、状態の値〔Cookieの自動更新とその最終日時を含む〕、本人確認の後の「UIDを同期」、Cookie削除〔`stoken` があれば確認文を替える〕）、自動更新の区画、Cookieを貼り付けて登録（手順は畳む。自動更新が使える間は区画ごと畳む）。設定タブでは各部分を設定の格子のカードにし、初期設定では1列に並べる |
 | `dashboard-ui/src/pages/hoyoverse_login.rs` | HoYoLAB連携の「Cookieの自動更新（HoYoverseログイン）」の区画（承認済みモックの案A）：自動更新の状態と「HoYoverseにログイン」「自動更新をやめる」、ログインの手順をダイアログにせず区画の中で進める（進行表示、ログイン情報、Geetestの確認、メールのコード、完了、誤り）、詳細の `stoken` 貼り付け |
-| `dashboard-ui/src/pages/codes.rs` | 設定 › 交換コード（`/settings/codes`）：管理者の停止・Cookieの再登録・要対応の通知、コードの一覧の取得状況、ゲームごとのカード（要約のチップ、UIDごとのモードと最後の結果）、コードの入力と今すぐ引き換え、ゲームで絞れる履歴（コード・報酬・結果の記号と語・時刻・通知のみのコードの公式サイトへのリンク、20件ずつ表示） |
+| `dashboard-ui/src/pages/codes.rs` | 設定 › 交換コード（`/settings/codes`）：管理者の停止・Cookieの再登録・要対応の通知、コードの一覧の取得状況と右端の(?)（取得元とモードの説明）、ゲームごとのカード（要約のチップ、UIDごとのモードと最後の結果）、コードの入力と今すぐ引き換え、ゲームで絞れる履歴（既定で閉じた`Fold`の見出しの行に件数。コード・報酬・結果の記号と語・時刻・通知のみのコードの公式サイトへのリンク、20件ずつ表示） |
 | `dashboard-ui/src/pages/admin_codes.rs` | 管理画面の交換コード（web版だけ）：全体の停止スイッチ、取得間隔（1/2/3/6/12/24時間）、取得元の状態と件数、`auto` と要対応の利用者数 |
 | `dashboard-ui/src/pages/dashboard.rs` | ダッシュボード：見出しの下の帯（ゲームごとの受け取り状態のチップと「今すぐ受け取る」、交換コードの要対応または24時間の引き換え件数のチップ1つ）、ゲームカードの見出し（ゲームのマーク・取得の経過時間・web版の更新ボタン）、表示UID、主リソース、ログインボーナス、カード最後の「詳細」（取得・高難度コンテンツ・ボーナスの詳細を1つに畳む）、毎秒の共通 `Clock`、アプリのpull-to-refresh |
 | `dashboard-ui/src/pages/status_tiles.rs` | ゲームカードのアイコンタイル（原神：宝銭・デイリー・週ボス半減・変化器、スターレイル：予備開拓力・デイリー・模擬宇宙・差分宇宙・歴戦余韻）：短い名前と読み上げ用の正式な名前、数値、バー・丸・状態の記号、未取得の値の表示 |
 | `dashboard-ui/src/pages/expeditions.rs` | 原神の派遣：旗と「完了数/枠数」、キャラクターの画像（HoYoLABが返すURL。失敗時は人のアイコン）と残り時間（取得時刻からの経過を引く）、完了の表示 |
-| `dashboard-ui/src/pages/cap_history.rs` | ダッシュボードの主リソース（樹脂・開拓力）の下の「7日間の上限」：合計時間、7日間のタイムライン（上限＝太いブロック、回復中＝細い線、不明＝斜線。CSPに合わせてSVGの図形で描き、軸と凡例はない）、不明の時間、スクリーンリーダー向けの内訳の文 |
+| `dashboard-ui/src/pages/cap_history.rs` | ダッシュボードの主リソース（樹脂・開拓力）の下の「7日間の上限」：既定で閉じた`Fold`の見出しの行に合計時間、開くと7日間のタイムライン（上限＝太いブロック、回復中＝細い線、不明＝斜線。CSPに合わせてSVGの図形で描き、軸と凡例はなく、(?)が形を説明する）、不明の時間、スクリーンリーダー向けの内訳の文 |
+| `dashboard-ui/src/pages/disclosure.rs` | 説明と長い区画をしまう共通部品：ラベル横の(?)ヘルプ`HelpTip`（すぐ下に短い説明。もう一度押す・Escape・外を押すと閉じ、画面内に収める）と、伸びる区画を件数付きの見出しの行に畳む`Fold`（既定で閉じ、開閉を端末に覚える） |
+| `dashboard-ui/src/app/sections.rs` | `Fold`の開閉を区画ごとに端末に覚える（web版は`localStorage`の`ahd-section:<区画名>`、アプリは非公開ストレージの`sections.json`。サーバーやCookieには保存しない） |
 | `dashboard-ui/src/pages/challenges.rs` | ダッシュボードの高難度コンテンツのタイル：モードごとのアイコンと名前、星／勲章の数と到達状況、リセットまでの残り時間（共通の `Clock` で毎秒更新）、未挑戦・未開放・取得失敗の記号 |
 | `src/dashboard/games/summary.rs` | 上流ゲーム状態から画面用の要約への写像 |
 

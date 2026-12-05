@@ -1,6 +1,5 @@
-use super::common::{
-    Field, HintFold, LoadError, Metric, Skeleton, StatusMetric, game_name, reset_checked,
-};
+use super::common::{Field, LoadError, Metric, Skeleton, StatusMetric, game_name, reset_checked};
+use super::disclosure::{Fold, HelpTip};
 use super::icons::{Glyph, Icon, Status, StatusMark};
 use crate::app::actions::spawn_action;
 use crate::app::data::{load_rewards, reward_run_in_flight, save_reward_setting};
@@ -40,23 +39,15 @@ pub(super) fn RewardsPage(state: Signal<AppState>) -> Element {
         .and_then(offset_minutes)
         .and_then(|minutes| shift_clock("00:00", REWARD_DAY_OFFSET_MINUTES, minutes));
     rsx! {
-        section { class: "panel page-stack",
+        // One card per game side by side, the run history across the whole row below.
+        div { class: "settings-grid",
             h2 { {preferences.text("dashboard.login_bonus")} }
-            if !available { p { class: "warning", role: "status", {preferences.text("rewards.reward_posting_unavailable")} } }
-            if let Some(error) = state.read().rewards_error.clone() { LoadError { state, message: preferences.text(&error) } }
-            p { class: "field-hint", {preferences.text("rewards.claim_now_on_dashboard")} }
-            if let Some(reset) = reset {
-                HintFold { title: preferences.text("rewards.reward_day_title"),
-                    p { class: "field-hint", id: "reward-day-note", {preferences.format("rewards.reward_day_note", &[("reset", &reset)])} }
-                }
+            if !available { p { class: "warning wide", role: "status", {preferences.text("rewards.reward_posting_unavailable")} } }
+            if let Some(error) = state.read().rewards_error.clone() { div { class: "wide", LoadError { state, message: preferences.text(&error) } } }
+            for setting in state.read().rewards.clone() {
+                RewardSettingCard { key: "{setting.id}", state, setting, offset: offset.clone(), zone: zone.clone(), reset: reset.clone() }
             }
-            div { class: "form-grid",
-                for setting in state.read().rewards.clone() {
-                    RewardSettingCard { key: "{setting.id}", state, setting, offset: offset.clone(), zone: zone.clone() }
-                }
-            }
-            hr { class: "divider" }
-            RewardHistory { state }
+            section { class: "panel wide", RewardHistory { state } }
         }
     }
 }
@@ -106,6 +97,8 @@ fn RewardSettingCard(
     setting: RewardSetting,
     offset: Option<String>,
     zone: Option<String>,
+    /// When the reward day changes, in server time (explained behind the time's (?)).
+    reset: Option<String>,
 ) -> Element {
     let preferences = use_preferences();
     let mut local_time = use_signal(|| setting.local_time.clone());
@@ -151,7 +144,7 @@ fn RewardSettingCard(
     });
     let id = setting.id;
     rsx! {
-        div { class: "form-stack reward-card",
+        section { class: "panel form-stack reward-card",
             div { class: "card-automation",
                 h3 { class: "icon-title",
                     if let Some(mark) = Icon::game_mark(&setting.game_kind) { Glyph { icon: mark } }
@@ -160,7 +153,15 @@ fn RewardSettingCard(
                 AutomationSwitch { state, setting: setting.clone(), id: "reward-enabled-{id}", disabled }
             }
             fieldset { class: "time-field", disabled,
-                legend { {preferences.text("rewards.automatic_claim_time")} }
+                // The first legend stays usable while the fieldset is disabled.
+                legend { class: "legend-help",
+                    span { {preferences.text("rewards.automatic_claim_time")} }
+                    if let Some(reset) = &reset {
+                        HelpTip { id: "reward-day-{id}", label: preferences.text("rewards.automatic_claim_time"),
+                            span { id: "reward-day-note-{id}", {preferences.format("rewards.reward_day_note", &[("reset", reset)])} }
+                        }
+                    }
+                }
                 div { class: "time-picker",
                     Field { id: "reward-hour-{id}", label: preferences.text("rewards.hour"),
                         select { id: "reward-hour-{id}", value: "{hour}", "aria-describedby": "reward-timezone-{id}", onchange: move |event| {
@@ -227,39 +228,59 @@ fn RewardSettingCard(
     }
 }
 
+/// The run history of the last 5 days, folded (`Fold`, closed by default) behind its title
+/// and the number of runs; the game filter and Refresh sit at the top of the opened section.
+/// A load problem, the loading state and an empty history stay visible without a fold.
 #[component]
 fn RewardHistory(state: Signal<AppState>) -> Element {
     let preferences = use_preferences();
     let mut filter = use_signal(String::new);
     let rows = state.read().reward_runs.clone();
+    let error = state.read().reward_runs_error.clone();
+    let total = rows.as_ref().map_or(0, Vec::len);
     let shown: Vec<RewardRun> = rows
         .clone()
         .unwrap_or_default()
         .into_iter()
         .filter(|run| filter().is_empty() || run.game_kind == filter())
         .collect();
-    rsx! {
-        section { class: "page-stack",
-            div { class: "row",
-                h3 { {preferences.text("rewards.run_history_last_5_days")} }
-                div { class: "history-tools",
-                    label { class: "visually-hidden", r#for: "history-game", {preferences.text("rewards.filter_game")} }
-                    select { id: "history-game", value: filter(), onchange: move |event| filter.set(event.value()),
-                        option { value: "", {preferences.text("rewards.all_games")} }
-                        option { value: "genshin", {game_name("genshin", preferences)} }
-                        option { value: "starrail", {game_name("starrail", preferences)} }
-                    }
-                    Button { r#type: "button", variant: ButtonVariant::Secondary, onclick: move |_| {
-                        spawn_action(state, move |_| async move { load_rewards(state).await; });
-                    }, {preferences.text("rewards.refresh")} }
-                }
+    let title = preferences.text("rewards.run_history_last_5_days");
+    let tools = rsx! {
+        div { class: "history-tools",
+            label { class: "visually-hidden", r#for: "history-game", {preferences.text("rewards.filter_game")} }
+            select { id: "history-game", value: filter(), onchange: move |event| filter.set(event.value()),
+                option { value: "", {preferences.text("rewards.all_games")} }
+                option { value: "genshin", {game_name("genshin", preferences)} }
+                option { value: "starrail", {game_name("starrail", preferences)} }
             }
-            if let Some(error) = state.read().reward_runs_error.clone() { LoadError { state, message: preferences.text(&error) } }
-            else if rows.is_none() { Skeleton { label: preferences.text("rewards.loading_run_history") } }
-            else if shown.is_empty() { p { {preferences.text("rewards.no_runs_returned_for_the_last_5_days")} } }
-            ul { class: "history",
-                for run in shown {
-                    HistoryRow { key: "{run.id}", run }
+            Button { r#type: "button", variant: ButtonVariant::Secondary, onclick: move |_| {
+                spawn_action(state, move |_| async move { load_rewards(state).await; });
+            }, {preferences.text("rewards.refresh")} }
+        }
+    };
+    if error.is_some() || total == 0 {
+        return rsx! {
+            div { class: "page-stack",
+                div { class: "row",
+                    h3 { {title} }
+                    {tools}
+                }
+                if let Some(error) = error { LoadError { state, message: preferences.text(&error) } }
+                else if rows.is_none() { Skeleton { label: preferences.text("rewards.loading_run_history") } }
+                else { p { {preferences.text("rewards.no_runs_returned_for_the_last_5_days")} } }
+            }
+        };
+    }
+    rsx! {
+        Fold { section: "settings/rewards/history", title: title.to_owned(), count: total, class: "history-fold",
+            {tools}
+            if shown.is_empty() {
+                p { {preferences.text("rewards.no_runs_returned_for_the_last_5_days")} }
+            } else {
+                ul { class: "history",
+                    for run in shown {
+                        HistoryRow { key: "{run.id}", run }
+                    }
                 }
             }
         }

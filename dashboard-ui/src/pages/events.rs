@@ -126,7 +126,6 @@ fn EventsPanel(
             } else if id.is_none() {
                 div { class: "empty",
                     h3 { {ui.text("dashboard.no_visible_uids")} }
-                    p { class: "muted", {ui.text("calendar.needs_uid")} }
                     button { r#type: "button", onclick: move |_| set_page(state, Page::Uids), {ui.text("dashboard.choose_uids")} }
                 }
             } else {
