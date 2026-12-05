@@ -1,7 +1,8 @@
 use super::common::{Field, HintFold, LoadError, Metric, ModalDialog, StatusMetric};
-use super::icons::{Glyph, Icon, Status};
+use super::hoyoverse_login::{Renewal, RenewalSection};
+use super::icons::{Glyph, Icon, Status, StatusMark};
 use crate::app::actions::{handle_api_error_for, spawn_action};
-use crate::app::display::datetime_text;
+use crate::app::display::{compact_datetime, datetime_text};
 use crate::app::preferences::use_preferences;
 use crate::app::session::refresh_gate;
 use crate::app::state::{AppState, generation_matches, set_status};
@@ -58,10 +59,12 @@ pub(super) fn CookieCard(state: Signal<AppState>) -> Element {
     .to_owned();
     // The next useful action carries the primary style: verify a saved cookie, else save.
     let verify_next = step == LinkStep::NeedsVerification;
-    let (save_variant, verify_variant) = if verify_next {
-        (ButtonVariant::Secondary, ButtonVariant::Primary)
+    // The HoYoverse login is the tab's primary action unless a saved Cookie waits for
+    // verification; saving a pasted Cookie never is.
+    let verify_variant = if verify_next {
+        ButtonVariant::Primary
     } else {
-        (ButtonVariant::Primary, ButtonVariant::Secondary)
+        ButtonVariant::Secondary
     };
     let (step_class, step_key) = step.notice();
     let step_icon = step.icon();
@@ -72,6 +75,18 @@ pub(super) fn CookieCard(state: Signal<AppState>) -> Element {
     let dropping = stored && checked() && drops_redemption(&cookie(), redemption_ready);
     let mut confirming = use_signal(|| false);
     let removable = stored && raw_status.as_deref() != Some("removed");
+    let renewal = Renewal::of(hoyolab.as_ref());
+    let (renewal_status, renewal_key) = renewal.mark();
+    let linked_uid = hoyolab.as_ref().and_then(|h| h.hoyolab_uid.clone());
+    let rejected_at = hoyolab.as_ref().and_then(|h| h.renewal_rejected_at.clone());
+    let renewed_at = hoyolab.as_ref().and_then(|h| h.renewed_at.clone());
+    // While renewal works, pasting a Cookie is rarely needed: it folds away (Sync stays out).
+    let folded = renewal == Renewal::On;
+    let consequences = if hoyolab.as_ref().is_some_and(|h| h.renewal_credentials) {
+        "hoyolab.remove_consequences_stoken"
+    } else {
+        "hoyolab.remove_consequences"
+    };
     let mut submit = move |_: ()| {
         checked.set(true);
         if disabled
@@ -95,8 +110,55 @@ pub(super) fn CookieCard(state: Signal<AppState>) -> Element {
             Some(cookie),
         );
     };
+    let sync_button = rsx! {
+        Button { id: "hoyolab-sync", variant: ButtonVariant::Secondary, r#type: "button", disabled: disabled || !complete, aria_describedby: (!complete).then_some("hoyolab-sync-hint"), onclick: move |_| {
+            if disabled || !complete || !state.read().password_ok() { return; }
+            spawn_cookie_action(state, "POST", "/me/hoyolab/sync", json!({}), "hoyolab.sync_succeeded", None);
+        }, {preferences.text("hoyolab.sync_uids")} }
+    };
+    let paste_form = rsx! {
+        form { class: "form-stack", novalidate: true, onsubmit: move |event| { event.prevent_default(); submit(()); },
+            Field { id: "hoyolab-cookie", label: preferences.text("hoyolab.cookie"),
+                // Open until a Cookie is stored, and while the stored one lacks the
+                // redemption items; otherwise the steps fold away.
+                HintFold { title: preferences.text("hoyolab.cookie_help_title"), open: !stored || !redemption_ready,
+                    ol { id: "hoyolab-cookie-help", class: "field-hint cookie-steps",
+                        li { {preferences.text("hoyolab.cookie_step_login")} " " a { href: HOYOLAB_HOME, target: "_blank", rel: "noopener noreferrer", "www.hoyolab.com" } }
+                        li { {preferences.text("hoyolab.cookie_step_devtools")} }
+                        li { {preferences.text("hoyolab.cookie_step_copy")} }
+                        li { id: "hoyolab-cookie-redemption", {preferences.text("hoyolab.cookie_step_redemption")} }
+                        li { {preferences.text("hoyolab.cookie_step_verify")} }
+                    }
+                }
+                textarea { id: "hoyolab-cookie", autocomplete: "off", spellcheck: "false", disabled,
+                    placeholder: "ltoken_v2=…; ltuid_v2=…; ltmid_v2=…",
+                    "aria-describedby": if invalid { "hoyolab-cookie-help hoyolab-cookie-error" } else if dropping { "hoyolab-cookie-help hoyolab-cookie-redemption-warning" } else { "hoyolab-cookie-help" },
+                    "aria-invalid": invalid.then_some("true"),
+                    value: "{cookie}", oninput: move |event| cookie.set(event.value()),
+                    onblur: move |_| if !cookie().trim().is_empty() { checked.set(true) },
+                }
+                if invalid {
+                    p { id: "hoyolab-cookie-error", class: "field-error",
+                        {preferences.format("hoyolab.cookie_missing", &[("names", &missing.join(", "))])}
+                    }
+                } else if dropping {
+                    p { id: "hoyolab-cookie-redemption-warning", class: "warning", role: "status",
+                        {preferences.text("hoyolab.cookie_redemption_dropped")}
+                    }
+                }
+            }
+            div { class: "button-row",
+                Button { variant: ButtonVariant::Secondary, r#type: "submit", disabled: disabled || cookie().trim().is_empty(), {preferences.text("hoyolab.save")} }
+                Button { variant: verify_variant, r#type: "button", disabled: disabled || !stored || raw_status.as_deref() == Some("removed"), aria_describedby: verify_next.then_some("hoyolab-step"), onclick: move |_| {
+                    if disabled || !stored || !state.read().password_ok() { return; }
+                    spawn_cookie_action(state, "POST", "/me/hoyolab/verify", json!({}), "hoyolab.verification_succeeded", None);
+                }, {preferences.text("hoyolab.verify")} }
+                if !folded { {sync_button.clone()} }
+            }
+        }
+    };
     rsx! {
-        div { class: "form-stack",
+        div { class: "form-stack link-tab",
             if !password_ok { p { class: "warning", role: "status", {preferences.text("hoyolab.password_change_required")} } }
             if let Some(error) = state.read().hoyolab_error.clone() { LoadError { state, message: preferences.text(&error) } }
             if password_ok {
@@ -110,47 +172,39 @@ pub(super) fn CookieCard(state: Signal<AppState>) -> Element {
                 Metric { label: preferences.text("hoyolab.hoyolab_uid"), value: hoyolab.as_ref().and_then(|h| h.hoyolab_uid.clone()).unwrap_or_else(|| preferences.text("common.not_fetched").to_owned()) }
                 Metric { label: preferences.text("hoyolab.verified_at"), value: datetime_text(hoyolab.as_ref().and_then(|h| h.verified_at.as_deref()), preferences) }
                 Metric { label: preferences.text("hoyolab.updated"), value: datetime_text(hoyolab.as_ref().and_then(|h| h.updated_at.as_deref()), preferences) }
-            }
-            form { class: "form-stack", novalidate: true, onsubmit: move |event| { event.prevent_default(); submit(()); },
-                Field { id: "hoyolab-cookie", label: preferences.text("hoyolab.cookie"),
-                    // Open until a Cookie is stored, and while the stored one lacks the
-                    // redemption items; otherwise the steps fold away.
-                    HintFold { title: preferences.text("hoyolab.cookie_help_title"), open: !stored || !redemption_ready,
-                        ol { id: "hoyolab-cookie-help", class: "field-hint cookie-steps",
-                            li { {preferences.text("hoyolab.cookie_step_login")} " " a { href: HOYOLAB_HOME, target: "_blank", rel: "noopener noreferrer", "www.hoyolab.com" } }
-                            li { {preferences.text("hoyolab.cookie_step_devtools")} }
-                            li { {preferences.text("hoyolab.cookie_step_copy")} }
-                            li { id: "hoyolab-cookie-redemption", {preferences.text("hoyolab.cookie_step_redemption")} }
-                            li { {preferences.text("hoyolab.cookie_step_verify")} }
+                StatusMetric { label: preferences.text("hoyolab.renewal_status"), status: renewal_status, text: preferences.text(renewal_key).to_owned() }
+                match renewal {
+                    Renewal::On => rsx! {
+                        Metric { label: preferences.text("hoyolab.renewed_at"), value: compact_datetime(renewed_at.as_deref()).unwrap_or_else(|| preferences.text("hoyolab.renewal_never").to_owned()) }
+                    },
+                    Renewal::Failed => rsx! {
+                        div { class: "metric", dt { {preferences.text("hoyolab.renewed_at")} }
+                            dd { StatusMark { status: Status::Failed, text: compact_datetime(rejected_at.as_deref()).unwrap_or_default(), label: preferences.text("hoyolab.renewal_failed").to_owned() } }
                         }
-                    }
-                    textarea { id: "hoyolab-cookie", autocomplete: "off", spellcheck: "false", disabled,
-                        placeholder: "ltoken_v2=…; ltuid_v2=…; ltmid_v2=…",
-                        "aria-describedby": if invalid { "hoyolab-cookie-help hoyolab-cookie-error" } else if dropping { "hoyolab-cookie-help hoyolab-cookie-redemption-warning" } else { "hoyolab-cookie-help" },
-                        "aria-invalid": invalid.then_some("true"),
-                        value: "{cookie}", oninput: move |event| cookie.set(event.value()),
-                        onblur: move |_| if !cookie().trim().is_empty() { checked.set(true) },
-                    }
-                    if invalid {
-                        p { id: "hoyolab-cookie-error", class: "field-error",
-                            {preferences.format("hoyolab.cookie_missing", &[("names", &missing.join(", "))])}
-                        }
-                    } else if dropping {
-                        p { id: "hoyolab-cookie-redemption-warning", class: "warning", role: "status",
-                            {preferences.text("hoyolab.cookie_redemption_dropped")}
-                        }
-                    }
+                    },
+                    Renewal::Off | Renewal::Unlinked => rsx! {},
                 }
-                div { class: "button-row",
-                    Button { variant: save_variant, r#type: "submit", disabled: disabled || cookie().trim().is_empty(), {preferences.text("hoyolab.save")} }
-                    Button { variant: verify_variant, r#type: "button", disabled: disabled || !stored || raw_status.as_deref() == Some("removed"), aria_describedby: verify_next.then_some("hoyolab-step"), onclick: move |_| {
-                        if disabled || !stored || !state.read().password_ok() { return; }
-                        spawn_cookie_action(state, "POST", "/me/hoyolab/verify", json!({}), "hoyolab.verification_succeeded", None);
-                    }, {preferences.text("hoyolab.verify")} }
-                    Button { variant: ButtonVariant::Secondary, r#type: "button", disabled: disabled || !complete, aria_describedby: (!complete).then_some("hoyolab-sync-hint"), onclick: move |_| {
-                        if disabled || !complete || !state.read().password_ok() { return; }
-                        spawn_cookie_action(state, "POST", "/me/hoyolab/sync", json!({}), "hoyolab.sync_succeeded", None);
-                    }, {preferences.text("hoyolab.sync_uids")} }
+            }
+            RenewalSection { state, renewal, linked_uid, rejected_at, disabled, verify_next }
+            if folded {
+                section { class: "paste-section page-stack",
+                    details { class: "hint-fold paste-fold",
+                        summary {
+                            Glyph { icon: Icon::Link }
+                            span { {preferences.text("hoyolab.paste_fold_on")} }
+                            Glyph { icon: Icon::Chevron, class: "chevron" }
+                        }
+                        {paste_form.clone()}
+                    }
+                    div { class: "button-row", {sync_button} }
+                }
+            } else {
+                section { class: "paste-section page-stack", "aria-labelledby": "paste-title",
+                    h3 { id: "paste-title", class: "icon-title",
+                        Glyph { icon: Icon::Link }
+                        span { {preferences.text("hoyolab.paste_title")} }
+                    }
+                    {paste_form}
                 }
             }
             if !complete {
@@ -164,7 +218,7 @@ pub(super) fn CookieCard(state: Signal<AppState>) -> Element {
             }
             if confirming() {
                 ModalDialog { id: "remove-cookie-dialog", title: preferences.text("hoyolab.remove_cookie"), onclose: move |_| confirming.set(false),
-                    p { {preferences.text("hoyolab.remove_consequences")} }
+                    p { {preferences.text(consequences)} }
                     div { class: "actions",
                         Button { variant: ButtonVariant::Destructive, r#type: "button", onclick: move |_| {
                             confirming.set(false);

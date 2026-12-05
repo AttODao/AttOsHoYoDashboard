@@ -95,6 +95,21 @@ pub struct CookieStatus {
     /// it, which reads as carrying it so no hint shows).
     #[serde(default = "carries_redemption")]
     pub redemption_credentials: bool,
+    /// A stored `stoken` renews the tokens when HoYoLAB rejects them (never the value;
+    /// older servers omit it).
+    #[serde(default)]
+    pub renewal_credentials: bool,
+    /// HoYoverse refused the stored `stoken` (which was then dropped).
+    #[serde(default)]
+    pub renewal_rejected: bool,
+    #[serde(default)]
+    pub renewal_rejected_at: Option<String>,
+    /// When the stored `stoken` last renewed the tokens.
+    #[serde(default)]
+    pub renewed_at: Option<String>,
+    /// What makes HoYoLAB accept the link again: `hoyoverse_login` or `cookie`.
+    #[serde(default)]
+    pub remedy: Option<String>,
 }
 
 fn carries_redemption() -> bool {
@@ -563,6 +578,10 @@ pub struct CodeRedemption {
     /// The pause came right after the current Cookie was registered.
     #[serde(default)]
     pub action_after_cookie_update: bool,
+    /// For a Cookie pause: `hoyoverse_login` once HoYoverse also refused the stored
+    /// `stoken`, `cookie` otherwise.
+    #[serde(default)]
+    pub remedy: Option<String>,
     pub pending: u64,
     /// The detected UIDs outside `auto` and how many listed codes "redeem all listed
     /// codes" would queue for each now (older servers omit it: no button).

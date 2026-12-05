@@ -463,7 +463,14 @@ ntfyはバッテリーの最適化から除外していないと、数時間後�
 - UIDごとの件数は `GET /code-redemption` の `bulk` から読みます。これを返さない古いサーバー（web 2.3.1 まで）では `bulk` が空になり、ボタンを出しません（`serde(default)`）。2.3.1 のアプリは新しいサーバーの `bulk` を無視するので、そのまま動きます。
 - エミュレーターでは確かめていません（Playwrightのweb版の確認だけ）。
 
-## 6. web版との共通化と分岐
+### 5.16 HoYoverseログインとCookieの自動更新
+
+- 設定 › HoYoLAB連携に「Cookieの自動更新（HoYoverseログイン）」の区画を足しました（web版と同じ画面：`pages/hoyoverse_login.rs`、手順の規則は `app/hoyoverse_login.rs`）。ログインの手順はダイアログにせず、区画の中で進みます。戻るボタンの扱い（5.8節）は、確認のダイアログ（自動更新をやめる）だけが対象で、ログインの手順は戻るボタンでは閉じません（「キャンセル」で閉じます）。
+- CAPTCHAの手順だけ、Geetestの公式の部品をGeetestのサーバーから読み込みます。アプリでは `assets/hoyoverse-captcha.js` を `document::eval` で評価し（`mobile::dom::Captcha`）、部品の出来事を `dioxus.send` で受け取ります。web版は同じファイルを同じOriginから読み込みます（CSPのためevalを使わない）。WebViewにはCSPがないので、アプリでは追加の設定はありません。
+- パスワードの欄は `autocomplete="current-password"`、メールの認証コードの欄は `one-time-code` と数字のキーボードです。パスワードは送るときに欄から取り出し、端末には保存しません。
+- 交換コードのタブとダッシュボードのログインボーナスの案内に、保存した `stoken` も拒まれたときの「HoYoverseに再ログイン」を足しました。押すとHoYoLAB連携のタブでログインの手順が始まります。
+- 新しいサーバー（`renewal_credentials` などを返す）でだけ区画の状態が正しくなります。古いサーバーでは「未設定」と表示し、ログインの要求は404になります（`serde(default)`）。
+
 
 ### 共通のまま使うもの
 

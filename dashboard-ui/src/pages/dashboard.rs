@@ -11,13 +11,14 @@ use super::status_tiles::{GenshinTiles, StarRailTiles};
 use super::swipe_tabs::SwipeableTabs;
 use crate::app::actions::spawn_root;
 use crate::app::codes::{CodeHint, code_hint};
-use crate::app::data::{RunAll, load_game, run_all_targets, run_rewards_now};
+use crate::app::data::{RunAll, load_game, load_hoyolab, run_all_targets, run_rewards_now};
 use crate::app::display::{
     compact_datetime, counted, data_age, datetime_text, error_text, fill_level, hours_minutes,
     local_moment, relative_age, seconds_since, short_time,
 };
 use crate::app::preferences::{Preferences, use_preferences};
-use crate::app::state::{AppState, DASHBOARD_GAMES, Page, set_page};
+use crate::app::state::{AppState, DASHBOARD_GAMES, Page, request_hoyoverse_login, set_page};
+use crate::components::Button;
 use crate::models::{
     DailyAward, DailySummary, GameChallenges, GameStatus, ResourceHistory, RewardSetting,
 };
@@ -472,6 +473,21 @@ fn BonusToday(state: Signal<AppState>, setting: RewardSetting, disabled: bool) -
         .map(|elapsed| hours_minutes(-elapsed, ui));
     let next_at = local_moment(setting.next_run_at.as_deref());
     let game = setting.game_kind.clone();
+    // HoYoverse also refused the stored stoken: the remedy is a new HoYoverse login. The
+    // link state is read once for it.
+    let renewal_failed = setting.auth_status == "cookie_invalid"
+        && state
+            .read()
+            .hoyolab
+            .as_ref()
+            .and_then(|link| link.remedy.as_deref())
+            == Some("hoyoverse_login");
+    let cookie_refused = setting.auth_status == "cookie_invalid";
+    use_effect(use_reactive!(|cookie_refused| {
+        if cookie_refused && state.peek().hoyolab.is_none() {
+            spawn(async move { load_hoyolab(state).await });
+        }
+    }));
     rsx! {
         div { class: "bonus-main",
             Glyph { icon: Icon::Gift, class: "icon-lg" }
@@ -506,10 +522,27 @@ fn BonusToday(state: Signal<AppState>, setting: RewardSetting, disabled: bool) -
         }
         if needs_link {
             div { class: "notice warn bonus-attention", role: "status",
-                {ui.text(if setting.auth_status == "action_required" { "dashboard.bonus_action_required" } else { "errors.cookie_invalid" })}
-                p { button { r#type: "button", onclick: move |_| set_page(state, Page::Link), {ui.text("dashboard.open_link_settings")} } }
+                {ui.text(attention_key(&setting.auth_status, renewal_failed))}
+                p { class: "button-row",
+                    if renewal_failed {
+                        Button { id: "relogin-{game}", r#type: "button", onclick: move |_| request_hoyoverse_login(state),
+                            Glyph { icon: Icon::Key }
+                            span { {ui.text("codes.relogin")} }
+                        }
+                    }
+                    button { r#type: "button", onclick: move |_| set_page(state, Page::Link), {ui.text("dashboard.open_link_settings")} }
+                }
             }
         }
+    }
+}
+
+/// The login-bonus notice: the remedy of a refused stoken differs from a plain Cookie problem.
+fn attention_key(auth_status: &str, renewal_failed: bool) -> &'static str {
+    match auth_status {
+        "action_required" => "dashboard.bonus_action_required",
+        _ if renewal_failed => "dashboard.renewal_failed",
+        _ => "errors.cookie_invalid",
     }
 }
 

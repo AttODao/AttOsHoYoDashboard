@@ -13,8 +13,11 @@ use tower_http::services::ServeDir;
 const OPENAPI: &str = include_str!("../../../docs/dashboard-api.json");
 // DX emits an external loader. Only expedition, check-in reward and event calendar images may use the
 // official image CDNs (the calendar summary keeps only these hosts: `games/calendar_summary.rs`);
-// scripts, styles and API connections remain same-origin.
-const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' https://upload-os-bbs.hoyolab.com https://act-upload.hoyolab.com https://act-webstatic.hoyoverse.com https://fastcdn.hoyoverse.com; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'";
+// scripts, styles and API connections remain same-origin, except the official Geetest widget of
+// the HoYoverse login's CAPTCHA step (`assets/hoyoverse-captcha.js`): its loader and JSONP API
+// servers (script), its stylesheet, images and one asset request (style, img, connect) by exact
+// host. It draws in its own popup, no frame; see the design doc.
+const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://static.geetest.com https://api-na.geetest.com https://gcaptcha4.captchami.com; style-src 'self' https://static.geetest.com; img-src 'self' https://upload-os-bbs.hoyolab.com https://act-upload.hoyolab.com https://act-webstatic.hoyoverse.com https://fastcdn.hoyoverse.com https://static.geetest.com; connect-src 'self' https://static.geetest.com; object-src 'none'; frame-ancestors 'none'; base-uri 'none'";
 
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 /// Install metadata for adding the dashboard to a home screen; the icon is an unhashed asset.
