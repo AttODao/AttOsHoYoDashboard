@@ -2,9 +2,8 @@
 //! notices, the code list status, a mode per game UID with its last result and per-game
 //! summary chips, code entry with redeem now, and the redemption history.
 //! `app::codes` holds the reads, the actions and the rules.
-use super::common::{
-    Field, HintFold, LoadError, ModalDialog, Skeleton, WarningLine, game_name, reset_value,
-};
+use super::common::{Field, LoadError, ModalDialog, Skeleton, WarningLine, game_name, reset_value};
+use super::disclosure::{Fold, HelpTip};
 use super::icons::{Glyph, Icon, NamedIcon, Status, StatusMark};
 use crate::app::actions::spawn_action;
 use crate::app::codes::{
@@ -23,7 +22,8 @@ use dioxus::prelude::*;
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
-const AUTO_HINT_ID: &str = "auto-needs-cookie";
+/// The Cookie notice's sentence, which also says why "auto" cannot be chosen.
+const AUTO_HINT_ID: &str = "codes-cookie-body";
 
 #[component]
 pub(super) fn CodesPage(state: Signal<AppState>) -> Element {
@@ -59,7 +59,6 @@ fn NoLink(state: Signal<AppState>) -> Element {
     rsx! {
         div { class: "page-stack",
             h3 { {ui.text("codes.nolink_title")} }
-            p { class: "field-hint", {ui.text("codes.nolink_body")} }
             div { class: "button-row",
                 Button { r#type: "button", onclick: move |_| set_page(state, Page::Link),
                     Glyph { icon: Icon::Link }
@@ -125,7 +124,6 @@ fn CodesBody(
                 Glyph { icon: Icon::Ban }
                 div { class: "notice-body",
                     strong { {ui.text("codes.admin_stopped_title")} }
-                    p { {ui.text("codes.admin_stopped_body")} }
                 }
             }
         } else if !credentials {
@@ -133,7 +131,7 @@ fn CodesBody(
                 Glyph { icon: Icon::Link }
                 div { class: "notice-body",
                     strong { {ui.text("codes.cookie_reregister_title")} }
-                    p { {ui.text("codes.cookie_reregister_body")} }
+                    p { id: AUTO_HINT_ID, {ui.text("codes.cookie_reregister_body")} }
                 }
                 div { class: "button-row",
                     Button { variant: ButtonVariant::Secondary, r#type: "button", onclick: move |_| set_page(state, Page::Link),
@@ -206,14 +204,13 @@ fn CodesBody(
             },
             None => rsx! {},
         }
-        if !stopped { CatalogueLine { catalogue: catalogue.clone() } }
-        HintFold { title: ui.text("codes.about_title"),
-            p { class: "field-hint", {ui.text("codes.about_source")} }
-            p { class: "field-hint", {ui.text("codes.about_modes")} }
-            p { class: "field-hint", {ui.text("codes.about_rewards")} }
-        }
-        if !credentials {
-            p { class: "field-hint", id: AUTO_HINT_ID, {ui.text("codes.auto_needs_cookie_hint")} }
+        div { class: "catalogue-row",
+            if !stopped { CatalogueLine { catalogue: catalogue.clone() } }
+            HelpTip { id: "codes-about", label: ui.text("codes.about_title"),
+                {ui.text("codes.about_source")}
+                br {}
+                {ui.text("codes.about_modes")}
+            }
         }
         div { class: "form-grid",
             for game in games.clone() {
@@ -358,7 +355,7 @@ fn ModeField(
         div { class: "form-stack",
             Field { id: element.clone(), label,
                 select { id: element.clone(), value: setting.mode.clone(), disabled: stopped,
-                    "aria-describedby": (!credentials).then_some(AUTO_HINT_ID),
+                    "aria-describedby": (!credentials && !stopped).then_some(AUTO_HINT_ID),
                     onchange: move |event| {
                         let mode = event.value();
                         let element = written.clone();
@@ -687,33 +684,48 @@ fn BulkChoice(candidate: BulkCandidate, chosen: Signal<BTreeSet<Uuid>>) -> Eleme
     }
 }
 
+/// The redemption history, folded (`Fold`, closed by default) behind its title and the
+/// number of rows; the game filter and Refresh sit at the top of the opened section. With
+/// nothing recorded it is one visible line under the title, without a fold.
 #[component]
 fn History(state: Signal<AppState>, rows: Vec<CodeRow>) -> Element {
     let ui = use_preferences();
     let mut filter = use_signal(String::new);
     let mut limit = use_signal(|| HISTORY_PAGE);
+    let total = rows.len();
     let shown: Vec<CodeRow> = rows
         .into_iter()
         .filter(|row| filter().is_empty() || row.game_kind == filter())
         .collect();
     let rest = shown.len().saturating_sub(limit());
-    rsx! {
-        section { class: "page-stack",
-            div { class: "row",
-                h3 { {ui.text("codes.history_title")} }
-                div { class: "history-tools",
-                    label { class: "visually-hidden", r#for: "codes-history-game", {ui.text("codes.filter_game")} }
-                    select { id: "codes-history-game", value: filter(),
-                        onchange: move |event| { filter.set(event.value()); limit.set(HISTORY_PAGE); },
-                        option { value: "", {ui.text("codes.all_games")} }
-                        option { value: "genshin", {game_name("genshin", ui)} }
-                        option { value: "starrail", {game_name("starrail", ui)} }
-                    }
-                    Button { id: "codes-refresh", r#type: "button", variant: ButtonVariant::Secondary, onclick: move |_| {
-                        spawn_action(state, move |_| async move { load_codes(state).await; });
-                    }, {ui.text("codes.refresh")} }
-                }
+    let tools = rsx! {
+        div { class: "history-tools",
+            label { class: "visually-hidden", r#for: "codes-history-game", {ui.text("codes.filter_game")} }
+            select { id: "codes-history-game", value: filter(),
+                onchange: move |event| { filter.set(event.value()); limit.set(HISTORY_PAGE); },
+                option { value: "", {ui.text("codes.all_games")} }
+                option { value: "genshin", {game_name("genshin", ui)} }
+                option { value: "starrail", {game_name("starrail", ui)} }
             }
+            Button { id: "codes-refresh", r#type: "button", variant: ButtonVariant::Secondary, onclick: move |_| {
+                spawn_action(state, move |_| async move { load_codes(state).await; });
+            }, {ui.text("codes.refresh")} }
+        }
+    };
+    if total == 0 {
+        return rsx! {
+            section { class: "page-stack",
+                div { class: "row",
+                    h3 { {ui.text("codes.history_title")} }
+                    {tools}
+                }
+                p { id: "codes-history-empty", {ui.text("codes.history_empty")} }
+            }
+        };
+    }
+    rsx! {
+        Fold { section: "settings/codes/history", title: ui.text("codes.history_title").to_owned(), count: total, class: "history-fold",
+            {tools}
             if shown.is_empty() {
                 p { id: "codes-history-empty", {ui.text("codes.history_empty")} }
             } else {

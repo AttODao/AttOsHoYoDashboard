@@ -1195,6 +1195,21 @@ try{
  const genshinChips=page.locator('.reward-card.genshin .summary-chips .status-mark');
  assert.deepEqual(await genshinChips.evaluateAll(marks=>marks.map(mark=>[mark.dataset.status,mark.querySelector('.status-short').textContent])),[['done','1'],['open','1'],['waiting','1']]);
  assert.equal(await page.locator('.reward-card.starrail .summary-chips').count(),0,'a quiet game shows no chips');
+ // The history folds behind its title and row count (closed by default, remembered on the
+ // device); the list status keeps its (?) help with the source and the modes.
+ const codesFold=page.locator('details.fold[data-section="settings/codes/history"]');
+ assert.equal(await codesFold.evaluate(e=>e.open),false,'the redemption history starts closed');
+ assert.equal(await codesFold.locator('summary .fold-title').innerText(),enText['codes.history_title']);
+ assert.equal(await codesFold.locator('summary .fold-count').innerText(),'(4)','the header counts the rows');
+ assert.ok(await page.locator('#codes-refresh').isHidden(),'the history tools wait inside the fold');
+ assert.equal(await page.locator('.codes-page .hint-fold, #auto-needs-cookie').count(),0,'no folded explanation and no hint paragraph');
+ const codesHelp=page.locator('#codes-about-button');
+ assert.equal(await codesHelp.getAttribute('aria-label'),'Help: '+enText['codes.about_title']);
+ await codesHelp.click();
+ assert.ok((await page.locator('#codes-about-tip').innerText()).includes(enText['codes.about_source']),'the help names the source');
+ await page.keyboard.press('Escape');await page.locator('#codes-about-tip').waitFor({state:'detached'});
+ await codesFold.locator('summary').click();await page.locator('#codes-refresh').waitFor();
+ assert.equal(await page.evaluate(()=>localStorage.getItem('ahd-section:settings/codes/history')),'open','the open history is remembered');
  // History: code, reward text, result word and time; the official link only for notify-only codes.
  const historyRows=page.locator('.codes-history > li');
  assert.equal(await historyRows.count(),4);
@@ -1203,7 +1218,7 @@ try{
  const official=page.locator('.codes-history a.external-link');
  assert.equal(await official.count(),1,'only the notify-only code links to the official site');
  assert.deepEqual(await official.evaluate(a=>[a.getAttribute('href'),a.target,a.rel]),['https://genshin.hoyoverse.com/en/gift?code=GENSHINGIFT','_blank','noopener noreferrer']);
- assert.ok((await page.locator('.codes-history').innerText()).includes('HoYoLAB says this code is invalid. Check what you entered.'));
+ assert.ok((await page.locator('.codes-history').innerText()).includes(enText['codes.reason_invalid_manual']));
  // HoYoLAB's numbers stay in the server log and metrics: no row shows one (text, tooltip or
  // accessible name), and removing it leaves no empty separator.
  const retcodes=['-2003','-1071','-1073','-3101'];
@@ -1466,7 +1481,7 @@ try{
  codeRedemption={...codeRedemption,redemption_credentials:false};
  await page.locator('#codes-refresh').click();await page.locator('#codes-cookie-notice').waitFor();await idle();
  assert.ok(await page.locator('#code-mode-'+uid(6)+' option[value=auto]').isDisabled());
- assert.equal(await page.locator('#code-mode-'+uid(6)).getAttribute('aria-describedby'),'auto-needs-cookie');
+ assert.equal(await page.locator('#code-mode-'+uid(6)).getAttribute('aria-describedby'),'codes-cookie-body');
  await page.locator('#codes-cookie-notice').getByRole('button').click();await page.locator('#settings-tab-link[aria-selected=true]').waitFor();await idle();
  await page.locator('#hoyolab-cookie-redemption').waitFor();
  assert.ok((await page.locator('#hoyolab-cookie-redemption').innerText()).includes('cookie_token_v2'),'the Cookie instructions name the extra items');
@@ -2061,6 +2076,13 @@ try{
  assert.equal(await dayFold.evaluate(e=>e.open),false);
  await dayFold.locator('summary').getByText('When the bonus day changes',{exact:true}).click();
  assert.equal(await page.locator('#reward-day-note').innerText(),'The login bonus day changes at 01:00 server time. A time between 0:00 and 01:00 claims the previous day\'s bonus.');
+ // The run history folds behind its title and run count (closed by default).
+ const runFold=page.locator('details.fold[data-section="settings/rewards/history"]');
+ assert.equal(await runFold.evaluate(e=>e.open),false,'the run history starts closed');
+ assert.equal(await runFold.locator('summary .fold-count').innerText(),'('+rewardRuns.length+')','the header counts the runs');
+ assert.ok(await page.locator('#history-game').isHidden(),'the filter waits inside the fold');
+ await runFold.locator(':scope > summary').click();await page.locator('#history-game').waitFor();
+ assert.equal(await page.evaluate(()=>localStorage.getItem('ahd-section:settings/rewards/history')),'open');
  // Settings show compact local times and localized errors, never raw ISO strings or codes.
  const iso=/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
  const bonusText=await page.locator('#settings-panel').innerText();

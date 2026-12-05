@@ -1,6 +1,7 @@
 use super::common::{
     Field, HintFold, LoadError, Metric, Skeleton, StatusMetric, game_name, reset_checked,
 };
+use super::disclosure::Fold;
 use super::icons::{Glyph, Icon, Status, StatusMark};
 use crate::app::actions::spawn_action;
 use crate::app::data::{load_rewards, reward_run_in_flight, save_reward_setting};
@@ -227,39 +228,59 @@ fn RewardSettingCard(
     }
 }
 
+/// The run history of the last 5 days, folded (`Fold`, closed by default) behind its title
+/// and the number of runs; the game filter and Refresh sit at the top of the opened section.
+/// A load problem, the loading state and an empty history stay visible without a fold.
 #[component]
 fn RewardHistory(state: Signal<AppState>) -> Element {
     let preferences = use_preferences();
     let mut filter = use_signal(String::new);
     let rows = state.read().reward_runs.clone();
+    let error = state.read().reward_runs_error.clone();
+    let total = rows.as_ref().map_or(0, Vec::len);
     let shown: Vec<RewardRun> = rows
         .clone()
         .unwrap_or_default()
         .into_iter()
         .filter(|run| filter().is_empty() || run.game_kind == filter())
         .collect();
-    rsx! {
-        section { class: "page-stack",
-            div { class: "row",
-                h3 { {preferences.text("rewards.run_history_last_5_days")} }
-                div { class: "history-tools",
-                    label { class: "visually-hidden", r#for: "history-game", {preferences.text("rewards.filter_game")} }
-                    select { id: "history-game", value: filter(), onchange: move |event| filter.set(event.value()),
-                        option { value: "", {preferences.text("rewards.all_games")} }
-                        option { value: "genshin", {game_name("genshin", preferences)} }
-                        option { value: "starrail", {game_name("starrail", preferences)} }
-                    }
-                    Button { r#type: "button", variant: ButtonVariant::Secondary, onclick: move |_| {
-                        spawn_action(state, move |_| async move { load_rewards(state).await; });
-                    }, {preferences.text("rewards.refresh")} }
-                }
+    let title = preferences.text("rewards.run_history_last_5_days");
+    let tools = rsx! {
+        div { class: "history-tools",
+            label { class: "visually-hidden", r#for: "history-game", {preferences.text("rewards.filter_game")} }
+            select { id: "history-game", value: filter(), onchange: move |event| filter.set(event.value()),
+                option { value: "", {preferences.text("rewards.all_games")} }
+                option { value: "genshin", {game_name("genshin", preferences)} }
+                option { value: "starrail", {game_name("starrail", preferences)} }
             }
-            if let Some(error) = state.read().reward_runs_error.clone() { LoadError { state, message: preferences.text(&error) } }
-            else if rows.is_none() { Skeleton { label: preferences.text("rewards.loading_run_history") } }
-            else if shown.is_empty() { p { {preferences.text("rewards.no_runs_returned_for_the_last_5_days")} } }
-            ul { class: "history",
-                for run in shown {
-                    HistoryRow { key: "{run.id}", run }
+            Button { r#type: "button", variant: ButtonVariant::Secondary, onclick: move |_| {
+                spawn_action(state, move |_| async move { load_rewards(state).await; });
+            }, {preferences.text("rewards.refresh")} }
+        }
+    };
+    if error.is_some() || total == 0 {
+        return rsx! {
+            section { class: "page-stack",
+                div { class: "row",
+                    h3 { {title} }
+                    {tools}
+                }
+                if let Some(error) = error { LoadError { state, message: preferences.text(&error) } }
+                else if rows.is_none() { Skeleton { label: preferences.text("rewards.loading_run_history") } }
+                else { p { {preferences.text("rewards.no_runs_returned_for_the_last_5_days")} } }
+            }
+        };
+    }
+    rsx! {
+        Fold { section: "settings/rewards/history", title: title.to_owned(), count: total, class: "history-fold",
+            {tools}
+            if shown.is_empty() {
+                p { {preferences.text("rewards.no_runs_returned_for_the_last_5_days")} }
+            } else {
+                ul { class: "history",
+                    for run in shown {
+                        HistoryRow { key: "{run.id}", run }
+                    }
                 }
             }
         }
