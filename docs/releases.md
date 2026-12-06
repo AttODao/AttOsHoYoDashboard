@@ -113,7 +113,7 @@ SHA256SUMS
    ```bash
    devenv shell -- cargo update --workspace --offline   # Cargo.lock のワークスペースのクレート版だけが変わる
    git diff --stat                                        # Cargo.toml（1つか2つ）・Cargo.lock・CHANGELOG.md だけのはず
-   devenv test                                            # CIではテストを実行しないので、ここで通す
+   devenv test                                            # PRのci.ymlと同じゲート。タグのワークフローはテストを実行しない
    ```
    CHANGELOG の見出しは `## [アプリ X.Y.Z] - 日付` / `## [web X.Y.Z] - 日付`、比較リンクは前回の同じ配布物のタグから（[CHANGELOG.md](../CHANGELOG.md) の冒頭）。webの最初の独立リリースだけ `v1.8.0...web-vX.Y.Z` です。
 4. PRをmainにマージし、マージコミットのSHAを控える（以後のタグはそのSHAに打ちます。`origin/main` は後で動いていることがあります）。

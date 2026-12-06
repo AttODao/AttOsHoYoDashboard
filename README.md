@@ -263,7 +263,7 @@ web版からの変更点（除外した機能とその方法、画面ごとの�
 
 ## リリースイメージ
 
-webのタグ `web-vX.Y.Z`（ルート `Cargo.toml` の版）のpushで `.forgejo/workflows/image.yml` がlinux/amd64イメージをビルドし、Forgejoのコンテナレジストリ（`<Forgejoホスト>/<owner>/<repo>`、小文字）へ公開します。webのタグではForgejoリリースを作らず、アプリのビルドも動きません。CIではテストを実行しないため、タグ付け前に `devenv test` を通してください。
+webのタグ `web-vX.Y.Z`（ルート `Cargo.toml` の版）のpushで `.forgejo/workflows/image.yml` がlinux/amd64イメージをビルドし、Forgejoのコンテナレジストリ（`<Forgejoホスト>/<owner>/<repo>`、小文字）へ公開します。webのタグではForgejoリリースを作らず、アプリのビルドも動きません。テストはタグでは実行しません。PRとmainへのpushごとに `.forgejo/workflows/ci.yml` が `devenv test` と同じゲート（`check-rust`・`test-release`・`test-ui`・`test-rust`。secretなし）を実行するので、タグはそれが成功したコミットに打ってください。
 
 アプリ（Android APK）は別の版・別のタグ `vX.Y.Z`（`dashboard-ui/Cargo.toml` の版）で `.forgejo/workflows/android.yml` から出します。v1.8.0 までの `v*` タグはイメージとAPKの両方を出していました。どちらを出すかの判断（`scripts/release-scope.sh`）・手順・テスト用タグは [docs/releases.md](docs/releases.md) と [docs/versioning.md](docs/versioning.md) を参照してください。
 
