@@ -50,6 +50,8 @@ jobs:
       - name: test-release
         run: devenv shell -- test-release
       - name: test-ui
+        env:
+          DEBUG: pw:browser
         run: devenv shell -- test-ui
       # Last: it hands the checkout to the unprivileged user.
       - name: test-rust
