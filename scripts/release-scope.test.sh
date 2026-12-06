@@ -72,7 +72,8 @@ contains 'after web tag' "$output" 'app: no bump needed'
 
 # App-only paths, docs and tests: the web is not affected.
 touch_commit dashboard-ui/src/mobile/updates.rs dashboard-ui/android/MainActivity.kt \
-  dashboard-ui/src/pages/app_update.rs docs/releases.md tests/cli.rs dashboard-ui/tests/browser.mjs
+  dashboard-ui/src/pages/app_update.rs docs/releases.md tests/cli.rs dashboard-ui/tests/browser.mjs \
+  .forgejo/workflows/ci.yml
 output=$(scope)
 contains 'app only' "$output" 'app: bump (3 app path(s))'
 contains 'app only' "$output" 'web: no bump needed'

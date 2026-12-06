@@ -1,0 +1,64 @@
+# Pull-request check: the gates of `devenv test` (devenv.nix `enterTest`) on every
+# pull request and every push to main. No secrets, no publishing; releases stay in
+# android.yml (app tags vX.Y.Z) and image.yml (web tags web-vX.Y.Z).
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+env:
+  # Locked inputs come from the Attic cache first (GitHub rate limits the shared network).
+  NIX_CONFIG: |
+    experimental-features = nix-command flakes
+    extra-substituters = https://cache.attodao.cc/ci
+    extra-trusted-public-keys = ci:srH2BUGXoEpH8toJDNpuJtyGSKfCpysKlKXydEZO9Z8=
+    connect-timeout = 5
+  # The runners have 4 CPUs and 6 GiB on the smaller host.
+  CARGO_BUILD_JOBS: '2'
+  CARGO_TERM_COLOR: never
+
+jobs:
+  gates:
+    runs-on: docker
+    timeout-minutes: 180
+    container:
+      image: nixos/nix:2.35.3@sha256:ff480dbb23511aa1c10710aa068ceea5b93fed9bfce5f5379f3a6b07282cbc7b
+    steps:
+      - name: Clone exact revision
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -eu
+          git clone -q "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git fetch -q origin "refs/pull/$PR_NUMBER/head"
+            git checkout -q FETCH_HEAD
+          else
+            git checkout -q "$GITHUB_SHA"
+          fi
+          git log -1 --format='%H %s'
+      - name: Install devenv
+        run: |
+          set -eu
+          nix profile add github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504#devenv
+          devenv version
+      - name: check-rust
+        run: devenv shell -- check-rust
+      - name: test-release
+        run: devenv shell -- test-release
+      - name: test-ui
+        run: devenv shell -- test-ui
+      # Last: it hands the checkout to the unprivileged user.
+      - name: test-rust
+        # The isolated PostgreSQL clusters of the DB tests refuse to run as root
+        # (initdb), and the job container runs as root: run the suite as an
+        # unprivileged user that owns the checkout.
+        run: |
+          set -eu
+          grep -q '^ahd-ci:' /etc/passwd || echo 'ahd-ci:x:1000:1000:ahd-ci:/tmp/ahd-ci:/bin/sh' >> /etc/passwd
+          grep -q '^ahd-ci:' /etc/group || echo 'ahd-ci:x:1000:' >> /etc/group
+          install -d -o 1000 -g 1000 -m 700 /tmp/ahd-ci /tmp/ahd-ci/tmp
+          chown -R 1000:1000 .
+          devenv shell -- chroot --userspec=1000:1000 --skip-chdir / \
+            env HOME=/tmp/ahd-ci TMPDIR=/tmp/ahd-ci/tmp test-rust

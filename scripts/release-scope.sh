@@ -21,7 +21,7 @@ classify() {
     tests/* | dashboard-ui/tests/* | README.md | CHANGELOG.md | AGENTS.md | PRODUCT.md | DESIGN.md | LICENSE \
       | devenv.* | nix/* | .agents/* | .pi/* | .impeccable/* | .gitignore | .dockerignore \
       | scripts/*.test.* | scripts/release-version.sh | scripts/release-scope.sh \
-      | scripts/launch-* | scripts/test-android.sh | scripts/subset-fonts.sh)
+      | scripts/launch-* | scripts/test-android.sh | scripts/subset-fonts.sh | .forgejo/workflows/ci.yml)
       echo none ;;
     docs/dashboard-api.json | src/* | Dockerfile | Cargo.toml | .forgejo/workflows/image.yml)
       echo web ;;
