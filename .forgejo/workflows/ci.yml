@@ -45,6 +45,15 @@ jobs:
           set -eu
           nix profile add github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504#devenv
           devenv version
+      - name: Fonts for Chromium
+        # The image has no fontconfig configuration; headless Chromium aborts without one.
+        run: |
+          set -eu
+          fonts=$(nix build --no-link --print-out-paths github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504#dejavu_fonts)
+          install -d -m755 /etc/ahd-fonts
+          printf '<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n<fontconfig><dir>%s/share/fonts</dir><cachedir>/tmp/fontconfig-cache</cachedir></fontconfig>\n' "$fonts" > /etc/ahd-fonts/fonts.conf
+          cat /etc/ahd-fonts/fonts.conf
+          echo FONTCONFIG_FILE=/etc/ahd-fonts/fonts.conf >> "$GITHUB_ENV"
       - name: check-rust
         run: devenv shell -- check-rust
       - name: test-release
