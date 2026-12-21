@@ -233,7 +233,7 @@ const reset = () => {
 };
 const start = (ev) => {
   startY = null; active = false; pull = 0;
-  if (ev.touches.length !== 1 || root().scrollTop > 0 || document.querySelector("dialog[open]")) return;
+  if (ev.touches.length !== 1 || (window.visualViewport && window.visualViewport.scale > 1.01) || root().scrollTop > 0 || document.querySelector("dialog[open]")) return;
   const t = ev.target;
   if (t && t.closest && t.closest("input,select,textarea")) return;
   startX = ev.touches[0].clientX; startY = ev.touches[0].clientY;

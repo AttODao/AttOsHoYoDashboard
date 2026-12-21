@@ -369,15 +369,35 @@ fn AccountStep(state: Signal<AppState>, flow: Signal<Flow>, linked_uid: Option<S
     let ui = use_preferences();
     let mut account = use_signal(String::new);
     // The password lives here only while typed: it is taken out when sent.
-    let password = use_signal(String::new);
+    let mut password = use_signal(String::new);
+    let mut email_missing = use_signal(|| false);
+    let mut password_missing = use_signal(|| false);
+    use_effect(move || {
+        if !password.read().is_empty() {
+            password_missing.set(false);
+        }
+    });
     let current = flow.read().clone();
     let password_wrong = current.problem == Some(Problem::Password);
+    let password_error = if password_missing() {
+        Some("hoyoverse.err_password_required")
+    } else if password_wrong {
+        Some("hoyoverse.err_password")
+    } else {
+        None
+    };
+    let password_invalid = password_error.is_some();
     // Only a linked account can be refused for being another one: then the hint says which.
     let hint = linked_uid
         .as_deref()
         .map(|uid| ui.format("hoyoverse.account_hint", &[("uid", uid)]));
-    let account_described = hint.is_some().then_some("login-account-hint");
-    let describedby = if password_wrong {
+    let account_described = match (hint.is_some(), email_missing()) {
+        (true, true) => Some("login-account-hint login-email-error"),
+        (true, false) => Some("login-account-hint"),
+        (false, true) => Some("login-email-error"),
+        (false, false) => None,
+    };
+    let describedby = if password_invalid {
         "login-privacy login-password-error"
     } else {
         "login-privacy"
@@ -388,15 +408,18 @@ fn AccountStep(state: Signal<AppState>, flow: Signal<Flow>, linked_uid: Option<S
         }
         let name = account.peek().trim().to_owned();
         if name.is_empty() {
+            email_missing.set(true);
             focus_element("login-email");
             return;
         }
-        let mut password = password;
-        let secret = std::mem::take(&mut *password.write());
-        if secret.is_empty() {
+        email_missing.set(false);
+        if password.peek().is_empty() {
+            password_missing.set(true);
             focus_element("login-password");
             return;
         }
+        password_missing.set(false);
+        let secret = std::mem::take(&mut *password.write());
         let generation = state.peek().generation;
         flow.write().sending = true;
         spawn_forever(async move {
@@ -422,14 +445,21 @@ fn AccountStep(state: Signal<AppState>, flow: Signal<Flow>, linked_uid: Option<S
             }
             Field { id: "login-email", label: ui.text("hoyoverse.email"),
                 input { id: "login-email", r#type: "email", autocomplete: "username", inputmode: "email", spellcheck: "false",
-                    "aria-describedby": account_described, value: "{account}", oninput: move |event| account.set(event.value()),
+                    "aria-describedby": account_described, "aria-invalid": email_missing().then_some("true"),
+                    value: "{account}", oninput: move |event| {
+                        account.set(event.value());
+                        email_missing.set(false);
+                    },
                 }
                 if let Some(hint) = hint { p { id: "login-account-hint", class: "field-hint", "{hint}" } }
+                if email_missing() {
+                    p { id: "login-email-error", class: "field-error", role: "alert", {ui.text("hoyoverse.err_email_required")} }
+                }
             }
             Field { id: "login-password", label: ui.text("hoyoverse.password"),
-                PasswordInput { id: "login-password", value: password, autocomplete: "current-password", describedby: describedby.to_owned(), invalid: password_wrong }
-                if password_wrong {
-                    p { id: "login-password-error", class: "field-error", role: "alert", {ui.text("hoyoverse.err_password")} }
+                PasswordInput { id: "login-password", value: password, autocomplete: "current-password", describedby: describedby.to_owned(), invalid: password_invalid }
+                if let Some(key) = password_error {
+                    p { id: "login-password-error", class: "field-error", role: "alert", {ui.text(key)} }
                 }
             }
             Sending { sending: current.sending }
@@ -632,8 +662,17 @@ fn EmailStep(
     let clock = super::dashboard::use_clock();
     let _ = clock();
     let mut code = use_signal(String::new);
+    let mut code_missing = use_signal(|| false);
     let current = flow.read().clone();
     let wrong = current.problem == Some(Problem::CodeWrong);
+    let code_error = if code_missing() {
+        Some("hoyoverse.err_code_required")
+    } else if wrong {
+        Some("hoyoverse.err_code_wrong")
+    } else {
+        None
+    };
+    let code_invalid = code_error.is_some();
     let wait = seconds_since(resend_available_at.as_deref())
         .filter(|elapsed| *elapsed < 0)
         .map(|elapsed| -elapsed);
@@ -641,7 +680,7 @@ fn EmailStep(
         "hoyoverse.email_body",
         &[("email", email_hint.as_deref().unwrap_or_default())],
     );
-    let describedby = if wrong {
+    let describedby = if code_invalid {
         "login-code-hint login-code-error"
     } else {
         "login-code-hint"
@@ -651,9 +690,11 @@ fn EmailStep(
             return;
         }
         let Some(value) = clean_code(&code.peek()) else {
+            code_missing.set(true);
             focus_element("login-code");
             return;
         };
+        code_missing.set(false);
         let generation = state.peek().generation;
         flow.write().sending = true;
         spawn_forever(async move {
@@ -693,11 +734,14 @@ fn EmailStep(
             p { id: "login-code-hint", "{body_text}" }
             Field { id: "login-code", label: ui.text("hoyoverse.code"),
                 input { id: "login-code", class: "code-input", r#type: "text", inputmode: "numeric", autocomplete: "one-time-code",
-                    maxlength: "16", spellcheck: "false", "aria-describedby": describedby, "aria-invalid": wrong.then_some("true"),
-                    value: "{code}", oninput: move |event| code.set(event.value()),
+                    maxlength: "16", spellcheck: "false", "aria-describedby": describedby, "aria-invalid": code_invalid.then_some("true"),
+                    value: "{code}", oninput: move |event| {
+                        code.set(event.value());
+                        code_missing.set(false);
+                    },
                 }
-                if wrong {
-                    p { id: "login-code-error", class: "field-error", role: "alert", {ui.text("hoyoverse.err_code_wrong")} }
+                if let Some(key) = code_error {
+                    p { id: "login-code-error", class: "field-error", role: "alert", {ui.text(key)} }
                 }
             }
             Sending { sending: current.sending }

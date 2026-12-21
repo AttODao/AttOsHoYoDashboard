@@ -11,9 +11,12 @@ use serde_json::json;
 pub(super) fn DeletePage(state: Signal<AppState>) -> Element {
     let preferences = use_preferences();
     rsx! {
-        section { class: "panel page-stack danger-zone",
+        div { class: "settings-grid",
             h2 { {preferences.text("deletion.delete_user")} }
-            DeleteAccountCard { state }
+            section { class: "panel page-stack danger-zone wide",
+                h3 { {preferences.text("deletion.delete_user")} }
+                DeleteAccountCard { state }
+            }
         }
     }
 }

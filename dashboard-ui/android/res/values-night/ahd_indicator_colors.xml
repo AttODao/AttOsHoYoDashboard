@@ -4,6 +4,6 @@
     <color name="ahd_indicator_warn">#FFD585</color>
     <color name="ahd_indicator_warn_bg">#3D3120</color>
     <color name="ahd_indicator_done">#93F5CE</color>
-    <color name="ahd_indicator_track">#33F8F7FC</color>
+    <color name="ahd_indicator_track">#70F8F7FC</color>
     <color name="ahd_indicator_text">#F8F7FC</color>
 </resources>

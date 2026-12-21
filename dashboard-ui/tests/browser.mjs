@@ -404,12 +404,22 @@ try{
  assert.ok(Math.abs(submitBox.width-passwordBox.width)<1&&submitBox.y-passwordBox.y-passwordBox.height>=24,'full-width submit and password gap');
  assert.ok(await button('Sign in').evaluate(e=>getComputedStyle(e).backgroundImage.includes('linear-gradient')),'stable data attributes style the CSS-module button');
  assert.equal(await page.locator('#login-username').count(),1,'both methods share one username');
+ assert.equal(await page.locator('a.skip-link').count(),1,'login page renders a skip link');
+ assert.equal(await page.locator('main#content[tabindex="-1"]').count(),1,'login page exposes main#content target');
  await eyes(['login-password']);
  const passkeyButton=page.locator('#login-passkey');
  assert.equal(await passkeyButton.count(),1);
  const passkeyBox=await passkeyButton.boundingBox();
  assert.ok(passkeyBox.y>submitBox.y+submitBox.height,'passkey alternative is below Sign in');
  assert.ok(Math.abs(passkeyBox.width-submitBox.width)<1,'passkey alternative is full width');
+ // Blank username submission preserves typed password, marks username invalid, and focuses it.
+ await page.locator('#login-username').fill('');
+ await page.locator('#login-password').fill('keep-typed-password');
+ await button('Sign in').click();
+ assert.equal(await page.locator('#login-password').inputValue(),'keep-typed-password','blank username keeps typed password');
+ assert.equal(await page.locator('#login-username').getAttribute('aria-invalid'),'true','blank username is marked aria-invalid');
+ assert.equal(await page.evaluate(()=>document.activeElement?.id),'login-username','focus moves to blank username');
+ await page.locator('#login-password').fill('');
  // Unknown usernames and wrong passwords share one non-enumerating error.
  for(const language of ['en','ja']){
   if(language==='ja'){
@@ -501,10 +511,10 @@ try{
  const cookieHelp=await page.locator('#hoyolab-cookie-help').textContent();
  for(const key of ['ltoken_v2','ltuid_v2','ltmid_v2','hoyolab.com','cookie_token_v2'])assert.ok(cookieHelp.includes(key),'cookie help names '+key);
  assert.equal(await page.locator('#hoyolab-cookie').getAttribute('aria-describedby'),'hoyolab-cookie-help');
- assert.equal(await page.locator('#hoyolab-step').innerText(),'Paste your HoYoLAB cookie and save it.');
+ assert.equal(await page.locator('#hoyolab-step').innerText(),'Paste your HoYoLAB Cookie and save it.');
  // The step notice leads with a symbol; the Cookie steps stay folded (the HoYoverse login is the usual way).
  assert.equal(await page.locator('#hoyolab-step > svg[aria-hidden=true]').count(),1);
- assert.ok(await page.locator('details.hint-fold').evaluate(e=>!e.open&&e.querySelector('summary').textContent==='How to get the cookie'&&e.querySelector('summary').getBoundingClientRect().height>=48));
+ assert.ok(await page.locator('details.hint-fold').evaluate(e=>!e.open&&e.querySelector('summary').textContent==='How to get the Cookie'&&e.querySelector('summary').getBoundingClientRect().height>=48));
  assert.equal(await page.locator('.renewal-section .field-hint').count(),0,'what renewal does sits behind the (?)');
  assert.equal(await button('Save').getAttribute('data-style'),'secondary','the HoYoverse login is the one primary action');
  assert.equal(await page.locator('#hoyoverse-login').getAttribute('data-style'),'primary');
@@ -797,6 +807,11 @@ try{
  await starrail.getByText('Data from 6 h ago (HoYoLAB is temporarily unavailable)',{exact:true}).waitFor();
  assert.ok(!(await starrail.innerText()).includes('http:503'),'raw codes stay out of the visible card');
  assert.equal((await starrail.locator('details.status-details > summary').innerText()).replace(/\s+/g,' ').trim(),'Details HoYoLAB is temporarily unavailable','the collapsed details still name the fetch error');
+ await starrail.locator('details.status-details > summary').click();
+ assert.equal(await starrail.locator('details.status-details[open]').count(),1,'card details expand');
+ const expandedDetails=await starrail.locator('details.status-details').innerText();
+ assert.ok(!expandedDetails.includes('http:503')&&!/http:\d{3}|upstream:\s*-?\d+/i.test(expandedDetails),'expanded details never leak raw error codes or retcodes');
+ await starrail.locator('details.status-details > summary').click();
  assert.equal(await starrail.locator('.game-heading .freshness.stale .visually-hidden').textContent(),'Updated 6 h ago (out of date)','outdated data says so beside the game title');
  assert.equal(await starrail.locator('.warning-line[data-status=warn]').count(),1,'outdated data carries the warning symbol, not the failure symbol');
  assert.deepEqual(await detailsLast(),[true,true],'a failed fetch keeps its details at the card bottom');
@@ -1172,6 +1187,19 @@ try{
  });
  assert.deepEqual(notificationGrid,{columns:2,cards:3,wide:true,pair:true});
  assert.equal(await page.locator('#settings-panel .field-hint:not(#webhook-url-hint)').count(),0,'only the Webhook URL keeps its data-loss line');
+ // Invalid reminder fields are blocked client-side with aria-invalid, field errors, and focus.
+ await page.locator('#resin-warn').fill('0');
+ await page.locator('#daily-reminder').fill('25:00');
+ await page.locator('.settings-actions button').first().click();
+ assert.equal(notificationSaves.length,saves,'invalid reminder values are not sent');
+ assert.equal(await page.locator('#resin-warn').getAttribute('aria-invalid'),'true');
+ assert.equal(await page.locator('#daily-reminder').getAttribute('aria-invalid'),'true');
+ await page.locator('#resin-warn-error').waitFor();
+ await page.locator('#daily-reminder-error').waitFor();
+ assert.equal(await page.evaluate(()=>document.activeElement?.id),'resin-warn','focus moves to the first invalid reminder field');
+ await page.locator('#resin-warn').fill('2');
+ await page.locator('#daily-reminder').fill('21:00');
+ assert.equal(await page.locator('#settings-panel .field-error').count(),0,'editing invalid fields clears their errors');
  await page.locator('.settings-actions button').first().click();
  await page.locator('.status.success').waitFor();
  assert.equal(notificationSaves.length,saves+1);
@@ -1813,6 +1841,8 @@ try{
  await page.goto(origin+'/docs');await page.getByRole('heading',{name:apiTitle,exact:true}).waitFor();
  assert.equal(counts.get('/api/v1/me'),meBeforeDocs,'docs entry makes no session request');
  await page.getByRole('heading',{name:'API documentation',exact:true,level:1}).waitFor();
+ assert.equal(await page.locator('.docs-summary table th[scope="col"]').count(),2,'docs table headers declare scope="col"');
+ assert.equal(await page.locator('.docs-summary .table-wrap[role="region"][tabindex="0"]').count(),1,'docs table wrap is a focusable region');
  assert.equal(await page.locator('main#content.container header, main#content .topbar').count(),0,'the header sits outside main');
  await page.locator('a.wordmark').click();await dashboard();
  assert.equal(await page.locator('#login-username').count(),0,'a valid session survives leaving docs');
@@ -2048,7 +2078,7 @@ try{
  await settings('link');
  const syncsBefore=counts.get('/api/v1/me/hoyolab/sync')||0;
  await button('Sync UIDs').click();await idle();
- await page.locator('.status.success').getByText('UIDs synced. Choose new UIDs to show under Game display.',{exact:true}).waitFor();
+ await page.locator('.status.success').getByText('UIDs synced. Choose new UIDs to show under Games.',{exact:true}).waitFor();
  assert.equal(counts.get('/api/v1/me/hoyolab/sync'),syncsBefore+1);
  assert.equal(await page.title(),'Link – AHD','the tab names the page');
  // Removing the Cookie asks first; cancelling sends nothing.
@@ -2173,6 +2203,9 @@ try{
  await settings('bonus');
  await page.locator('#settings-tab-bonus').focus();await page.keyboard.press('End');
  await page.locator('#delete-password').waitFor();
+ const deleteHeading=page.locator('#settings-panel section.danger-zone h3');
+ assert.equal(await deleteHeading.innerText(),'Delete user','delete card keeps a visible heading');
+ assert.ok((await deleteHeading.boundingBox()).height>=16,'delete card heading is not clipped');
  const consequences=await page.locator('#delete-consequences').innerText();
  assert.ok(consequences.includes('This cannot be undone')&&consequences.includes('signed out'),'deletion explains irreversibility and sign-out');
  await eyes(['delete-password']);
@@ -2418,7 +2451,7 @@ try{
  await page.locator('#settings-panel').getByText('Stream Deck',{exact:true}).waitFor();
  assert.ok((await page.locator('#settings-panel').innerText()).includes('Read and manual claim'));
  assert.equal(await page.locator('#api-token-name').inputValue(),'','the name field clears after issuing');
- await page.getByRole('button',{name:'Revoke API token "Stream Deck"',exact:true}).click();
+ await page.getByRole('button',{name:'Revoke API token “Stream Deck”',exact:true}).click();
  const revokeToken=page.locator('#api-token-revoke-dialog[open]');await revokeToken.waitFor();
  assert.ok((await revokeToken.innerText()).includes('Tools using this token will lose access.'));
  await revokeToken.getByRole('button',{name:'Revoke',exact:true}).click();await idle();
@@ -2532,6 +2565,7 @@ try{
  for(const name of ['Create user','Manage users','Audit log'])assert.equal(await page.getByRole('heading',{name,exact:true,level:2}).count(),1,name);
  assert.equal(await page.locator('#admin-search').evaluate(e=>getComputedStyle(e).backgroundColor),await page.locator('#admin-create-username').evaluate(e=>getComputedStyle(e).backgroundColor),'search input uses the text field look');
  assert.ok((await page.locator('#admin-search').boundingBox()).height>=48);
+ assert.ok((await page.locator('label.checkbox-row[for="admin-attention-only"]').boundingBox()).height>=48,'admin attention filter row is a 48px label target');
  await page.locator('#admin-search').fill(other.username);
  assert.equal(await page.locator('.admin-users tbody tr').count(),1);
  await page.locator('#admin-search').fill('');
@@ -2548,6 +2582,12 @@ try{
  const tipShown=async name=>{const tip=await ownRow.locator('.icon-action').filter({has:page.getByRole('button',{name,exact:true})}).locator('.tip').elementHandle();await page.waitForFunction(tip=>{const s=getComputedStyle(tip),t=tip.getBoundingClientRect(),w=tip.closest('.table-wrap').getBoundingClientRect();return s.visibility==='visible'&&s.opacity==='1'&&t.top>=w.top&&t.left>=w.left&&t.right<=w.right+1;},tip);return true;};
  await ownRow.getByRole('button',{name:'Change password',exact:true}).focus();
  assert.ok(await tipShown('Change password'),'keyboard focus shows the tooltip inside the table region');
+ await page.keyboard.press('Escape');
+ const changeAction=ownRow.locator('.icon-action').filter({has:page.getByRole('button',{name:'Change password',exact:true})});
+ assert.equal(await changeAction.getAttribute('data-dismissed'),'true','Escape dismisses the tooltip');
+ const changeTip=await changeAction.locator('.tip').elementHandle();
+ await page.waitForFunction(tip=>{const s=getComputedStyle(tip);return s.visibility==='hidden'&&s.opacity==='0';},changeTip);
+ assert.ok(await ownRow.getByRole('button',{name:'Change password',exact:true}).evaluate(e=>e===document.activeElement),'Escape keeps focus on the button');
  await ownRow.locator('.icon-action').filter({has:page.getByRole('button',{name:'Delete user',exact:true})}).hover();
  assert.ok(await tipShown('Delete user'),'hovering a disabled action still names it');
  await page.mouse.move(0,0);await page.evaluate(()=>document.activeElement.blur());

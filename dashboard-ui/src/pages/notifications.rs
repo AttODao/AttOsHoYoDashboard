@@ -1,6 +1,6 @@
 //! Personal notification settings: per-notice choices for this device (app) and the
 //! Webhook, reminder times and the Webhook itself, saved together.
-use super::common::{Field, LoadError, Skeleton};
+use super::common::{Field, LoadError, Skeleton, focus_element};
 use super::icons::{Glyph, Icon, Status, StatusMark};
 use crate::app::actions::{handle_api_error_for, spawn_action};
 use crate::app::data::{load_admin_notifications, load_notifications};
@@ -102,6 +102,65 @@ pub(super) fn event_icon(kind: &str) -> Icon {
     }
 }
 
+/// Strict `1..=24` integer hours for the resin/stamina cap warning.
+fn parse_warn_hours(raw: &str) -> Option<i32> {
+    raw.trim()
+        .parse::<i32>()
+        .ok()
+        .filter(|hours| (1..=24).contains(hours))
+}
+
+/// Strict `HH:MM` (`00..=23` : `00..=59`) clock string matching the server rule.
+fn valid_clock(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 5 || bytes[2] != b':' {
+        return false;
+    }
+    if !(bytes[0].is_ascii_digit()
+        && bytes[1].is_ascii_digit()
+        && bytes[3].is_ascii_digit()
+        && bytes[4].is_ascii_digit())
+    {
+        return false;
+    }
+    let hour = (bytes[0] - b'0') * 10 + (bytes[1] - b'0');
+    let minute = (bytes[3] - b'0') * 10 + (bytes[4] - b'0');
+    hour < 24 && minute < 60
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ReminderErrors {
+    warn_hours: Option<&'static str>,
+    daily: Option<&'static str>,
+    weekly: Option<&'static str>,
+}
+
+impl ReminderErrors {
+    fn first_id(self) -> Option<&'static str> {
+        if self.warn_hours.is_some() {
+            Some("resin-warn")
+        } else if self.daily.is_some() {
+            Some("daily-reminder")
+        } else if self.weekly.is_some() {
+            Some("weekly-reminder")
+        } else {
+            None
+        }
+    }
+}
+
+fn validate_reminders(warn_raw: &str, daily: &str, weekly: &str) -> (Option<i32>, ReminderErrors) {
+    let warn_hours = parse_warn_hours(warn_raw);
+    let errors = ReminderErrors {
+        warn_hours: warn_hours
+            .is_none()
+            .then_some("notifications.resin_warn_hours_error"),
+        daily: (!valid_clock(daily)).then_some("notifications.reminder_time_error"),
+        weekly: (!valid_clock(weekly)).then_some("notifications.reminder_time_error"),
+    };
+    (warn_hours, errors)
+}
+
 /// The personal settings as the form holds them.
 #[derive(Clone)]
 struct PersonalForm {
@@ -188,17 +247,30 @@ fn PersonalChannelCard(
             false
         }
     });
-    let mut warn_hours = use_signal(|| view.resin_warn_hours);
+    let mut warn_hours_input = use_signal(|| view.resin_warn_hours.to_string());
     let mut daily = use_signal(|| view.daily_reminder_time.clone());
     let mut weekly = use_signal(|| view.weekly_reminder_time.clone());
-    let form = move || PersonalForm {
-        format: format(),
-        language: language(),
-        events: events(),
-        app_events: app_events(),
-        warn_hours: warn_hours(),
-        daily: daily(),
-        weekly: weekly(),
+    let mut errors = use_signal(ReminderErrors::default);
+    let mut validate_and_form = move || -> Option<PersonalForm> {
+        let daily_value = daily();
+        let weekly_value = weekly();
+        let (warn_hours, next_errors) =
+            validate_reminders(&warn_hours_input(), &daily_value, &weekly_value);
+        if let Some(first_id) = next_errors.first_id() {
+            errors.set(next_errors);
+            focus_element(first_id);
+            return None;
+        }
+        errors.set(ReminderErrors::default());
+        Some(PersonalForm {
+            format: format(),
+            language: language(),
+            events: events(),
+            app_events: app_events(),
+            warn_hours: warn_hours?,
+            daily: daily_value,
+            weekly: weekly_value,
+        })
     };
     // Saved device choices also steer this device's predicted reminders (expeditions,
     // transformer, realm currency); the resource cap is only the server's notice.
@@ -218,6 +290,7 @@ fn PersonalChannelCard(
     let hint = view.channel.webhook_hint.clone();
     let last_at = view.channel.last_delivery_at.clone();
     let last_ok = view.channel.last_delivery_ok;
+    let reminder_errors = errors();
     rsx! {
         section { class: "panel page-stack wide",
             h3 { {ui.text("notifications.events")} }
@@ -235,13 +308,46 @@ fn PersonalChannelCard(
             h3 { {ui.text("notifications.reminders")} }
             div { class: "form-grid",
                 Field { id: "resin-warn", label: ui.text("notifications.resin_warn_hours"),
-                    input { id: "resin-warn", r#type: "number", min: "1", max: "24", value: "{warn_hours}", oninput: move |event| if let Ok(value) = event.value().parse::<i32>() { warn_hours.set(value); } }
+                    input { id: "resin-warn", r#type: "number", min: "1", max: "24",
+                        "aria-invalid": reminder_errors.warn_hours.is_some().then_some("true"),
+                        "aria-describedby": reminder_errors.warn_hours.is_some().then_some("resin-warn-error"),
+                        value: "{warn_hours_input}",
+                        oninput: move |event| {
+                            warn_hours_input.set(event.value());
+                            errors.write().warn_hours = None;
+                        },
+                    }
+                    if let Some(key) = reminder_errors.warn_hours {
+                        p { id: "resin-warn-error", class: "field-error", role: "alert", {ui.text(key)} }
+                    }
                 }
                 Field { id: "daily-reminder", label: ui.text("notifications.daily_reminder_time"),
-                    input { id: "daily-reminder", r#type: "text", pattern: "[0-2][0-9]:[0-5][0-9]", maxlength: "5", value: "{daily}", oninput: move |event| daily.set(event.value()) }
+                    input { id: "daily-reminder", r#type: "text", pattern: "([01][0-9]|2[0-3]):[0-5][0-9]", maxlength: "5",
+                        "aria-invalid": reminder_errors.daily.is_some().then_some("true"),
+                        "aria-describedby": reminder_errors.daily.is_some().then_some("daily-reminder-error"),
+                        value: "{daily}",
+                        oninput: move |event| {
+                            daily.set(event.value());
+                            errors.write().daily = None;
+                        },
+                    }
+                    if let Some(key) = reminder_errors.daily {
+                        p { id: "daily-reminder-error", class: "field-error", role: "alert", {ui.text(key)} }
+                    }
                 }
                 Field { id: "weekly-reminder", label: ui.text("notifications.weekly_reminder_time"),
-                    input { id: "weekly-reminder", r#type: "text", pattern: "[0-2][0-9]:[0-5][0-9]", maxlength: "5", value: "{weekly}", oninput: move |event| weekly.set(event.value()) }
+                    input { id: "weekly-reminder", r#type: "text", pattern: "([01][0-9]|2[0-3]):[0-5][0-9]", maxlength: "5",
+                        "aria-invalid": reminder_errors.weekly.is_some().then_some("true"),
+                        "aria-describedby": reminder_errors.weekly.is_some().then_some("weekly-reminder-error"),
+                        value: "{weekly}",
+                        oninput: move |event| {
+                            weekly.set(event.value());
+                            errors.write().weekly = None;
+                        },
+                    }
+                    if let Some(key) = reminder_errors.weekly {
+                        p { id: "weekly-reminder-error", class: "field-error", role: "alert", {ui.text(key)} }
+                    }
                 }
             }
         }
@@ -291,7 +397,7 @@ fn PersonalChannelCard(
                 if configured {
                     Button { variant: ButtonVariant::Destructive, r#type: "button", onclick: {
                         move |_| {
-                            let chosen = form();
+                            let Some(chosen) = validate_and_form() else { return; };
                             let payload = personal_payload(&chosen, Some(Value::Null), crate::platform::APP);
                             spawn_action(state, move |generation| async move {
                                 match crate::api::send("PUT", "/me/notifications", Some(payload)).await {
@@ -329,9 +435,9 @@ fn PersonalChannelCard(
         div { class: "settings-actions wide",
             Button { r#type: "button", onclick: {
                 move |_| {
+                    let Some(chosen) = validate_and_form() else { return; };
                     let typed = webhook_input().trim().to_owned();
                     let webhook_url = (!typed.is_empty()).then_some(Value::String(typed));
-                    let chosen = form();
                     let payload = personal_payload(&chosen, webhook_url, crate::platform::APP);
                     let mut webhook_input = webhook_input;
                     spawn_action(state, move |generation| async move {
@@ -707,5 +813,41 @@ mod tests {
         for (kind, label) in PERSONAL_EVENTS {
             assert_eq!(label, format!("notifications.event_{kind}"));
         }
+    }
+
+    #[test]
+    fn reminder_validation_mirrors_server_rules_and_reports_first_invalid_field() {
+        assert_eq!(parse_warn_hours("1"), Some(1));
+        assert_eq!(parse_warn_hours(" 24 "), Some(24));
+        for bad in ["", "0", "25", "-1", "2.5", "abc"] {
+            assert_eq!(parse_warn_hours(bad), None, "{bad}");
+        }
+        for good in ["00:00", "09:05", "23:59"] {
+            assert!(valid_clock(good), "{good}");
+        }
+        for bad in [
+            "", "9:00", "24:00", "25:00", "12:60", "12:0", "ab:cd", "12:00 ",
+        ] {
+            assert!(!valid_clock(bad), "{bad}");
+        }
+        let (hours, errors) = validate_reminders("2", "21:00", "15:00");
+        assert_eq!(hours, Some(2));
+        assert_eq!(errors, ReminderErrors::default());
+        assert_eq!(errors.first_id(), None);
+
+        let (hours, errors) = validate_reminders("0", "25:00", "99:00");
+        assert_eq!(hours, None);
+        assert_eq!(errors.first_id(), Some("resin-warn"));
+        assert!(errors.warn_hours.is_some());
+        assert!(errors.daily.is_some());
+        assert!(errors.weekly.is_some());
+
+        let (hours, errors) = validate_reminders("12", "24:00", "bad");
+        assert_eq!(hours, Some(12));
+        assert_eq!(errors.first_id(), Some("daily-reminder"));
+
+        let (hours, errors) = validate_reminders("12", "08:00", "bad");
+        assert_eq!(hours, Some(12));
+        assert_eq!(errors.first_id(), Some("weekly-reminder"));
     }
 }

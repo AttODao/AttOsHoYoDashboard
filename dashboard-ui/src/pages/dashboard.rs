@@ -657,7 +657,6 @@ fn CardDetails(state: Signal<AppState>, game: &'static str) -> Element {
                     Metric { label: ui.text("dashboard.last_fetched"), value: date(&status.fetched_at, ui) }
                     if let Some(code) = &status.error_code {
                         Metric { label: ui.text("dashboard.error"), value: error_text(Some(code), ui).to_owned() }
-                        Metric { label: ui.text("dashboard.error_code"), value: code.clone() }
                         Metric { label: ui.text("dashboard.error_at"), value: date(&status.error_at, ui) }
                     }
                 }

@@ -1,5 +1,5 @@
 //! Browser approval for a single app sign-in request.
-use super::shell::{Header, Status};
+use super::shell::{CONTENT_ID, Header, SkipLink, Status};
 use crate::app::actions::{handle_api_error_for, spawn_action};
 use crate::app::navigation;
 use crate::app::preferences::use_preferences;
@@ -18,8 +18,9 @@ pub(in crate::app) fn AppLoginPage(
     let mut code = use_signal(|| None::<String>);
     let me = state.read().me.clone();
     rsx! {
+        SkipLink {}
         Header { state }
-        main { class: "auth-layout",
+        main { class: "auth-layout", id: CONTENT_ID, tabindex: "-1",
             section { class: "panel auth-panel",
                 h1 { {ui.text("auth.app_login_title")} }
                 Status { state }
