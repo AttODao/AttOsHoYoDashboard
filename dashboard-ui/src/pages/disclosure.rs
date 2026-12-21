@@ -74,7 +74,7 @@ pub(super) fn HelpTip(id: String, label: &'static str, children: Element) -> Ele
     #[cfg(target_arch = "wasm32")]
     let _outside = {
         let wrapper = id.clone();
-        use_hook(move || close_on_outside_press(open, wrapper))
+        use_hook(move || close_on_outside_or_dismiss(open, wrapper))
     };
     #[cfg(feature = "mobile")]
     use_back_closes_tip(open);
@@ -137,30 +137,56 @@ fn use_back_closes_tip(mut open: Signal<bool>) {
     });
 }
 
-/// Closes an open `HelpTip` when the pointer goes down outside it (the browser build; the
-/// app closes on focus leaving instead).
+/// Closes an open `HelpTip` on an outside pointer press, focus moving outside it, or
+/// Escape anywhere in the document (the browser build; the app closes on focus leaving
+/// and Back instead).
 #[cfg(target_arch = "wasm32")]
-fn close_on_outside_press(
+fn close_on_outside_or_dismiss(
     mut open: Signal<bool>,
     wrapper: String,
-) -> Option<std::rc::Rc<crate::app::browser::Listener>> {
+) -> Vec<std::rc::Rc<crate::app::browser::Listener>> {
     use wasm_bindgen::JsCast;
-    let document = web_sys::window()?.document()?;
-    let lookup = document.clone();
-    crate::app::browser::listen(document.into(), "pointerdown", move |event| {
-        if !*open.peek() {
-            return;
-        }
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return Vec::new();
+    };
+    fn is_outside(lookup: &web_sys::Document, id: &str, event: &web_sys::Event) -> bool {
+        use wasm_bindgen::JsCast;
         let target = event
             .target()
             .and_then(|target| target.dyn_into::<web_sys::Node>().ok());
-        let inside = lookup
-            .get_element_by_id(&wrapper)
-            .is_some_and(|help| help.contains(target.as_ref()));
-        if !inside {
+        !lookup
+            .get_element_by_id(id)
+            .is_some_and(|help| help.contains(target.as_ref()))
+    }
+    let mut listeners = Vec::new();
+    for event_name in ["pointerdown", "focusin"] {
+        let lookup = document.clone();
+        let id = wrapper.clone();
+        if let Some(listener) =
+            crate::app::browser::listen(document.clone().into(), event_name, move |event| {
+                if *open.peek() && is_outside(&lookup, &id, &event) {
+                    open.set(false);
+                }
+            })
+        {
+            listeners.push(listener);
+        }
+    }
+    if let Some(listener) = crate::app::browser::listen(document.into(), "keydown", move |event| {
+        if !*open.peek() {
+            return;
+        }
+        let escape = event
+            .dyn_ref::<web_sys::KeyboardEvent>()
+            .is_some_and(|key| key.key() == "Escape");
+        if escape {
+            event.prevent_default();
             open.set(false);
         }
-    })
+    }) {
+        listeners.push(listener);
+    }
+    listeners
 }
 
 /// Shifts a just-opened popover sideways so it stays inside the viewport with an 8px

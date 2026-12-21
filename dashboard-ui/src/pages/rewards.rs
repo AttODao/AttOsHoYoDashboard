@@ -1,11 +1,13 @@
-use super::common::{Field, LoadError, Metric, Skeleton, StatusMetric, game_name, reset_checked};
+use super::common::{
+    LoadError, Metric, ServerTimeNote, Skeleton, StatusMetric, TimePicker, game_name,
+    reset_checked, schedule_parts,
+};
 use super::disclosure::{Fold, HelpTip};
 use super::icons::{Glyph, Icon, Status, StatusMark};
 use crate::app::actions::spawn_action;
 use crate::app::data::{load_rewards, reward_run_in_flight, save_reward_setting};
 use crate::app::display::{
-    browser_offset_minutes, compact_datetime, datetime_text, error_text, offset_minutes,
-    shift_clock,
+    compact_datetime, datetime_text, error_text, offset_minutes, shift_clock,
 };
 use crate::app::preferences::{Preferences, use_preferences};
 use crate::app::state::AppState;
@@ -107,7 +109,6 @@ fn RewardSettingCard(
         local_time.set(time)
     }));
     let parts = schedule_parts(&local_time());
-    let (hour, minute) = parts.clone().unwrap_or_default();
     let changed = local_time() != setting.local_time;
     let available = state
         .read()
@@ -122,12 +123,6 @@ fn RewardSettingCard(
         .reward_poll
         .as_ref()
         .is_some_and(|poll| poll.settings.contains(&setting.id));
-    let browser_time = offset
-        .as_deref()
-        .and_then(offset_minutes)
-        .zip(browser_offset_minutes())
-        .filter(|(server, browser)| server != browser)
-        .and_then(|(server, browser)| shift_clock(&local_time(), server, browser));
     let run = setting.last_run.clone();
     let tone = run.as_ref().map_or("", |run| run_tone(&run.state));
     let last_status = run
@@ -162,30 +157,17 @@ fn RewardSettingCard(
                         }
                     }
                 }
-                div { class: "time-picker",
-                    Field { id: "reward-hour-{id}", label: preferences.text("rewards.hour"),
-                        select { id: "reward-hour-{id}", value: "{hour}", "aria-describedby": "reward-timezone-{id}", onchange: move |event| {
-                            if let Some((_, minute)) = schedule_parts(&local_time()) { local_time.set(format!("{}:{minute}", event.value())); }
-                        },
-                            if parts.is_none() { option { value: "", {preferences.text("common.not_fetched")} } }
-                            for value in 0..24 { option { value: format!("{value:02}"), "{value:02}" } }
-                        }
-                    }
-                    span { class: "time-colon", ":" }
-                    Field { id: "reward-minute-{id}", label: preferences.text("rewards.minute"),
-                        select { id: "reward-minute-{id}", value: "{minute}", "aria-describedby": "reward-timezone-{id}", onchange: move |event| {
-                            if let Some((hour, _)) = schedule_parts(&local_time()) { local_time.set(format!("{hour}:{}", event.value())); }
-                        },
-                            if parts.is_none() { option { value: "", {preferences.text("common.not_fetched")} } }
-                            for value in 0..60 { option { value: format!("{value:02}"), "{value:02}" } }
-                        }
-                    }
+                TimePicker {
+                    hour_id: format!("reward-hour-{id}"),
+                    minute_id: format!("reward-minute-{id}"),
+                    value: local_time,
+                    describedby: Some(format!("reward-timezone-{id}")),
                 }
-                p { class: "timezone", id: "reward-timezone-{id}",
-                    if let (Some(offset), Some(zone)) = (&offset, &zone) { {preferences.format("rewards.server_time_named", &[("zone", zone), ("offset", offset)])} }
-                    else if let Some(offset) = &offset { {preferences.format("rewards.server_time", &[("offset", offset)])} }
-                    else { {preferences.text("rewards.server_time_unknown")} }
-                    if let Some(browser_time) = browser_time { " " {preferences.format("rewards.browser_time", &[("time", &browser_time)])} }
+                ServerTimeNote {
+                    id: format!("reward-timezone-{id}"),
+                    time: local_time(),
+                    offset: offset.clone(),
+                    zone: zone.clone(),
                 }
             }
             div { class: "button-row",
@@ -336,24 +318,6 @@ fn HistoryRow(run: RewardRun) -> Element {
     }
 }
 
-fn schedule_parts(value: &str) -> Option<(String, String)> {
-    let bytes = value.as_bytes();
-    if bytes.len() != 5
-        || bytes[2] != b':'
-        || !bytes
-            .iter()
-            .enumerate()
-            .all(|(i, b)| i == 2 || b.is_ascii_digit())
-    {
-        return None;
-    }
-    let (hour, minute) = value.split_once(':')?;
-    if hour.parse::<u8>().ok()? > 23 || minute.parse::<u8>().ok()? > 59 {
-        return None;
-    }
-    Some((hour.to_owned(), minute.to_owned()))
-}
-
 /// Inline style of the last-run line: in flight, settled well, or needs attention.
 pub(super) fn run_tone(state: &str) -> &'static str {
     match state {
@@ -408,22 +372,6 @@ pub(super) fn reward_label(value: &str, preferences: Preferences) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn schedule_parser_accepts_each_minute_and_rejects_invalid_data() {
-        for hour in 0..24 {
-            for minute in 0..60 {
-                let value = format!("{hour:02}:{minute:02}");
-                let (h, m) = schedule_parts(&value).unwrap();
-                assert_eq!(format!("{h}:{m}"), value);
-            }
-        }
-        for invalid in [
-            "", "6:00", "06:0", "24:00", "23:60", "-1:00", "06:00:00", "あ:00",
-        ] {
-            assert!(schedule_parts(invalid).is_none(), "{invalid}");
-        }
-    }
-
     #[test]
     fn last_run_tone_separates_in_flight_success_and_attention() {
         assert_eq!(run_tone("queued"), "pending");

@@ -335,12 +335,53 @@ fn next_settings(current: Page, key: &Key, app: bool) -> Option<Page> {
 }
 
 #[component]
-pub(super) fn Header(mut state: Signal<AppState>) -> Element {
+fn PreferenceControls(id_prefix: &'static str) -> Element {
     let ui = use_preferences();
     let mut preferences = use_context::<Signal<Preferences>>();
+    let theme_id = format!("{id_prefix}-theme");
+    let language_id = format!("{id_prefix}-language");
+    rsx! {
+        div { class: "language-options",
+            label { r#for: "{theme_id}", {ui.text("shell.theme")} }
+            select { id: "{theme_id}", value: ui.theme_code(),
+                onchange: move |event| preferences.write().theme = Preferences::theme_from_code(&event.value()),
+                option { value: "system", {ui.text("shell.theme_system")} }
+                option { value: "dark", {ui.text("shell.theme_dark")} }
+                option { value: "light", {ui.text("shell.theme_light")} }
+            }
+        }
+        div { class: "language-options",
+            label { r#for: "{language_id}", {ui.text("shell.language")} }
+            select { id: "{language_id}", value: if ui.language == Language::Japanese { "ja" } else { "en" },
+                onchange: move |event| preferences.write().choose_language(if event.value() == "en" { Language::English } else { Language::Japanese }),
+                option { value: "ja", lang: "ja", {ui.text("language.japanese")} }
+                option { value: "en", lang: "en", {ui.text("language.english")} }
+            }
+        }
+    }
+}
+
+/// Theme and language controls on auth and onboarding gates before the menu drawer exists.
+#[component]
+pub(super) fn GatePreferences() -> Element {
+    rsx! {
+        div { class: "gate-preferences",
+            PreferenceControls { id_prefix: "gate" }
+        }
+    }
+}
+
+fn wordmark_links(ready: bool, page: Page) -> bool {
+    ready || page == Page::Docs
+}
+
+#[component]
+pub(super) fn Header(mut state: Signal<AppState>) -> Element {
+    let ui = use_preferences();
     let mut open = use_signal(|| false);
     let me = state.read().me.clone();
     let ready = state.read().ready();
+    let link_wordmark = wordmark_links(ready, state.read().page);
     use_modal(
         "ahd-menu".to_owned(),
         open() && ready,
@@ -350,10 +391,18 @@ pub(super) fn Header(mut state: Signal<AppState>) -> Element {
     rsx! {
         header { class: "topbar",
             div { class: "topbar-inner",
-                a { class: "wordmark", href: "/dashboard", "aria-label": ui.text("shell.dashboard"),
-                    onclick: move |event| { event.prevent_default(); set_page(state, Page::Dashboard); },
-                    img { src: asset!("/assets/dashboard-icon.png"), width: "36", height: "36", alt: "" }
-                    span { {ui.text("app.title")} }
+                if link_wordmark {
+                    a { class: "wordmark", href: "/dashboard",
+                        "aria-label": format!("{} · {}", ui.text("app.title"), ui.text("shell.dashboard")),
+                        onclick: move |event| { event.prevent_default(); set_page(state, Page::Dashboard); },
+                        img { src: asset!("/assets/dashboard-icon.png"), width: "36", height: "36", alt: "" }
+                        span { {ui.text("app.title")} }
+                    }
+                } else {
+                    span { class: "wordmark",
+                        img { src: asset!("/assets/dashboard-icon.png"), width: "36", height: "36", alt: "" }
+                        span { {ui.text("app.title")} }
+                    }
                 }
                 div { class: "account",
                     if let Some(me) = me.clone() {
@@ -396,28 +445,21 @@ pub(super) fn Header(mut state: Signal<AppState>) -> Element {
                     }
                 }
                 div { class: "menu-preferences",
-                    div { class: "language-options",
-                        label { r#for: "menu-theme", {ui.text("shell.theme")} }
-                        select { id: "menu-theme", value: ui.theme_code(),
-                            onchange: move |event| preferences.write().theme = Preferences::theme_from_code(&event.value()),
-                            option { value: "system", {ui.text("shell.theme_system")} }
-                            option { value: "dark", {ui.text("shell.theme_dark")} }
-                            option { value: "light", {ui.text("shell.theme_light")} }
-                        }
-                    }
-                    div { class: "language-options",
-                        label { r#for: "menu-language", {ui.text("shell.language")} }
-                        select { id: "menu-language", value: if ui.language == Language::Japanese { "ja" } else { "en" },
-                            onchange: move |event| preferences.write().choose_language(if event.value() == "en" { Language::English } else { Language::Japanese }),
-                            option { value: "ja", lang: "ja", {ui.text("language.japanese")} }
-                            option { value: "en", lang: "en", {ui.text("language.english")} }
-                        }
-                    }
+                    PreferenceControls { id_prefix: "menu" }
                 }
             }
             // Only the Android app renders the bottom navigation.
             if crate::platform::APP { AppNav { state, open } }
         }
+    }
+}
+
+fn status_icon(kind: &str) -> Icon {
+    match kind {
+        "success" => Icon::Check,
+        "error" => Icon::Failed,
+        "warn" => Icon::Warning,
+        _ => Icon::Info,
     }
 }
 
@@ -429,12 +471,18 @@ pub(super) fn Status(state: Signal<AppState>) -> Element {
         .status
         .clone()
         .filter(|status| status.message_key != "messages.please_sign_in");
+    let is_error = status.as_ref().is_some_and(|s| s.kind == "error");
+    let role = if is_error { "alert" } else { "status" };
+    let live = if is_error { "assertive" } else { "polite" };
     // Errors stay until dismissed; success and info lines clear themselves (see set_status).
-    rsx! { div { class: "live-region", role: "status", "aria-live": "polite",
+    rsx! { div { class: "live-region", role, "aria-live": live,
         if let Some(status) = status {
             // Focusable so an action that fails can move focus here (see `actions::spawn_action`).
             div { class: "status {status.kind}", id: STATUS_ID, tabindex: "-1",
-                p { {ui.text(status.message_key)} }
+                div { class: "status-content",
+                    Glyph { icon: status_icon(status.kind) }
+                    p { {ui.text(status.message_key)} }
+                }
                 if status.kind == "error" {
                     button { class: "icon-button status-dismiss", r#type: "button", "aria-label": ui.text("shell.dismiss_message"),
                         onclick: move |_| clear_status(state),
@@ -536,6 +584,24 @@ mod tests {
             .map(|(.., key)| key)
             .collect();
         assert_eq!(keys, ["codes", "link", "security"]);
+    }
+
+    #[test]
+    fn wordmark_links_only_when_ready_or_on_docs() {
+        assert!(wordmark_links(true, Page::Dashboard));
+        assert!(wordmark_links(true, Page::Events));
+        assert!(wordmark_links(false, Page::Docs));
+        assert!(!wordmark_links(false, Page::Dashboard));
+        assert!(!wordmark_links(false, Page::Admin));
+    }
+
+    #[test]
+    fn status_banners_pair_every_tone_with_a_distinct_icon() {
+        assert_eq!(status_icon("success"), Icon::Check);
+        assert_eq!(status_icon("error"), Icon::Failed);
+        assert_eq!(status_icon("warn"), Icon::Warning);
+        assert_eq!(status_icon("info"), Icon::Info);
+        assert_eq!(status_icon("other"), Icon::Info);
     }
 
     /// Swipes walk the same tab order as the tab bar but stop at either end

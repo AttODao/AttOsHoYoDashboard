@@ -52,23 +52,25 @@ pub(super) fn spawn_action<F: Future<Output = ()> + 'static>(
     state: Signal<AppState>,
     action: impl FnOnce(u64) -> F + 'static,
 ) {
-    let (generation, token, status_before) = {
+    let (generation, token, status_before, trigger) = {
         let mut state = state;
         let mut write = state.write();
         if write.busy {
             return;
         }
         let token = NEXT_ACTION.fetch_add(1, Ordering::Relaxed);
+        // The busy shell disables the control that started the action, which drops its focus.
+        // Capture before flipping `busy` so async WebView eval on Android sees the active element.
+        let trigger = browser_focus::active(token);
         write.busy = true;
         write.action = token;
         (
             write.generation,
             token,
             write.status.as_ref().map(|status| status.serial),
+            trigger,
         )
     };
-    // The busy shell disables the control that started the action, which drops its focus.
-    let trigger = browser_focus::active();
     spawn_root(async move {
         action(generation).await;
         finish_action(state, token);
@@ -81,7 +83,7 @@ pub(super) fn spawn_action<F: Future<Output = ()> + 'static>(
 }
 
 /// Where focus goes once an action has finished and the shell is enabled again.
-/// Only the browser build moves focus; the app and native tests use the decision in tests.
+/// Used by the browser build and unit tests; the app mirrors the decision in WebView JS.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum FocusAfter {
@@ -111,7 +113,7 @@ mod browser_focus {
 
     pub(super) type Trigger = Option<HtmlElement>;
 
-    pub(super) fn active() -> Trigger {
+    pub(super) fn active(_token: u64) -> Trigger {
         web_sys::window()?
             .document()?
             .active_element()?
@@ -171,12 +173,29 @@ mod browser_focus {
     }
 }
 
-// The app and native tests leave focus to the platform.
-#[cfg(not(target_arch = "wasm32"))]
+// The Android app runs inside a WebView and restores focus through `mobile::dom`.
+#[cfg(all(not(target_arch = "wasm32"), feature = "mobile"))]
+mod browser_focus {
+    use crate::app::state::STATUS_ID;
+
+    pub(super) struct Trigger(u64);
+
+    pub(super) fn active(token: u64) -> Trigger {
+        crate::mobile::dom::remember_active_focus(token);
+        Trigger(token)
+    }
+
+    pub(super) async fn settle(trigger: Trigger, new_error: bool) {
+        crate::mobile::dom::settle_focus(trigger.0, STATUS_ID, new_error);
+    }
+}
+
+// Native tests have no DOM to focus.
+#[cfg(not(any(target_arch = "wasm32", feature = "mobile")))]
 mod browser_focus {
     pub(super) struct Trigger;
 
-    pub(super) fn active() -> Trigger {
+    pub(super) fn active(_token: u64) -> Trigger {
         Trigger
     }
 

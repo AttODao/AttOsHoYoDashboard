@@ -1,6 +1,7 @@
 use super::icons::{Glyph, Icon, Status, StatusMark};
 use crate::app::actions::spawn_root;
 use crate::app::data::load_page_data;
+use crate::app::display::{browser_offset_minutes, offset_minutes, shift_clock};
 use crate::app::preferences::{Preferences, use_preferences};
 use crate::app::state::AppState;
 use dioxus::prelude::*;
@@ -158,6 +159,23 @@ pub(super) fn PasswordInput(
     let _listener = {
         let control_id = id.clone();
         use_hook(move || mask_on_visibility_change(shown, control_id))
+    };
+    #[cfg(feature = "mobile")]
+    let _listener = {
+        let control_id = id.clone();
+        use_hook(move || {
+            std::rc::Rc::new(crate::mobile::dom::PasswordMask::attach(
+                &control_id,
+                EventHandler::new(move |_| {
+                    if !shown.try_read().is_ok_and(|value| *value) {
+                        return;
+                    }
+                    if let Ok(mut value) = shown.try_write() {
+                        *value = false;
+                    }
+                }),
+            ))
+        })
     };
     let input_type = if shown() { "text" } else { "password" };
     let icon = if shown() { Icon::Hide } else { Icon::Eye };
@@ -366,6 +384,92 @@ pub(super) fn ModalDialog(
     rsx! {
         dialog { id, class: "modal-dialog", "aria-labelledby": title_id.clone(),
             div { class: "form-stack", h2 { id: title_id, "{title}" } {children} }
+        }
+    }
+}
+
+/// Parses a strict zero-padded `HH:MM` (`00..=23` : `00..=59`) server schedule string.
+pub(super) fn schedule_parts(value: &str) -> Option<(String, String)> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 5
+        || bytes[2] != b':'
+        || !bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| i == 2 || b.is_ascii_digit())
+    {
+        return None;
+    }
+    let (hour, minute) = value.split_once(':')?;
+    if hour.parse::<u8>().ok()? > 23 || minute.parse::<u8>().ok()? > 59 {
+        return None;
+    }
+    Some((hour.to_owned(), minute.to_owned()))
+}
+
+/// Shared hour/minute `<select>` picker for server-time `HH:MM` schedules.
+#[component]
+pub(super) fn TimePicker(
+    hour_id: String,
+    minute_id: String,
+    mut value: Signal<String>,
+    #[props(default)] describedby: Option<String>,
+    #[props(default)] onchange: Option<EventHandler<()>>,
+) -> Element {
+    let preferences = use_preferences();
+    let parts = schedule_parts(&value());
+    let (hour, minute) = parts.clone().unwrap_or_default();
+    let missing = parts.is_none();
+    rsx! {
+        div { class: "time-picker",
+            Field { id: hour_id.clone(), label: preferences.text("rewards.hour"),
+                select { id: hour_id, value: "{hour}", "aria-describedby": describedby.clone(), onchange: move |event| {
+                    if let Some((_, minute)) = schedule_parts(&value()) {
+                        value.set(format!("{}:{minute}", event.value()));
+                        if let Some(handler) = &onchange { handler.call(()); }
+                    }
+                },
+                    if missing { option { value: "", {preferences.text("common.not_fetched")} } }
+                    for option_value in 0..24 { option { value: format!("{option_value:02}"), "{option_value:02}" } }
+                }
+            }
+            span { class: "time-colon", ":" }
+            Field { id: minute_id.clone(), label: preferences.text("rewards.minute"),
+                select { id: minute_id, value: "{minute}", "aria-describedby": describedby, onchange: move |event| {
+                    if let Some((hour, _)) = schedule_parts(&value()) {
+                        value.set(format!("{hour}:{}", event.value()));
+                        if let Some(handler) = &onchange { handler.call(()); }
+                    }
+                },
+                    if missing { option { value: "", {preferences.text("common.not_fetched")} } }
+                    for option_value in 0..60 { option { value: format!("{option_value:02}"), "{option_value:02}" } }
+                }
+            }
+        }
+    }
+}
+
+/// Shows the server timezone and, when the browser offset differs, the equivalent browser-local time.
+#[component]
+pub(super) fn ServerTimeNote(
+    id: String,
+    time: String,
+    offset: Option<String>,
+    zone: Option<String>,
+) -> Element {
+    let preferences = use_preferences();
+    let browser_time = offset
+        .as_deref()
+        .and_then(offset_minutes)
+        .zip(browser_offset_minutes())
+        .filter(|(server, browser)| server != browser)
+        .and_then(|(server, browser)| shift_clock(&time, server, browser));
+    rsx! {
+        p { class: "timezone", id,
+            if let (Some(offset), Some(zone)) = (&offset, &zone) { {preferences.format("rewards.server_time_named", &[("zone", zone), ("offset", offset)])} }
+            else if let Some(offset) = &offset { {preferences.format("rewards.server_time", &[("offset", offset)])} }
+            else { {preferences.text("rewards.server_time_unknown")} }
+            if let Some(browser_time) = browser_time { " " {preferences.format("rewards.browser_time", &[("time", &browser_time)])} }
         }
     }
 }
@@ -587,7 +691,7 @@ fn outside_bounds(x: f64, y: f64, left: f64, top: f64, right: f64, bottom: f64) 
 
 #[cfg(test)]
 mod tests {
-    use super::{Preferences, game_name, outside_bounds, pending, refresh_problem};
+    use super::{Preferences, game_name, outside_bounds, pending, refresh_problem, schedule_parts};
 
     #[test]
     fn sections_without_data_or_a_problem_read_as_loading() {
@@ -633,6 +737,22 @@ mod tests {
             ui.text("dashboard.honkai_star_rail")
         );
         assert_eq!(game_name("zzz", ui), ui.text("dashboard.other_game"));
+    }
+
+    #[test]
+    fn schedule_parser_accepts_each_minute_and_rejects_invalid_data() {
+        for hour in 0..24 {
+            for minute in 0..60 {
+                let value = format!("{hour:02}:{minute:02}");
+                let (h, m) = schedule_parts(&value).unwrap();
+                assert_eq!(format!("{h}:{m}"), value);
+            }
+        }
+        for invalid in [
+            "", "6:00", "06:0", "24:00", "23:60", "-1:00", "06:00:00", "あ:00",
+        ] {
+            assert!(schedule_parts(invalid).is_none(), "{invalid}");
+        }
     }
 
     #[test]
