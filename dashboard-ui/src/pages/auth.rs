@@ -3,7 +3,7 @@ use super::common::{Field, PasswordInput, focus_element};
 use super::hoyolab::CookieCard;
 use super::icons::{Glyph, Icon};
 use super::security::PasswordCard;
-use super::shell::{CONTENT_ID, Header, SkipLink, Status};
+use super::shell::{CONTENT_ID, GatePreferences, Header, SkipLink, Status};
 use crate::app::actions::{handle_api_error_for, spawn_action};
 use crate::app::navigation::open_web_version;
 use crate::app::preferences::use_preferences;
@@ -56,6 +56,7 @@ pub(in crate::app) fn LoginPage(mut state: Signal<AppState>, app_login: bool) ->
         SkipLink {}
         Header { state }
         main { class: "auth-layout", id: CONTENT_ID, tabindex: "-1",
+            GatePreferences {}
             section { class: "panel auth-panel",
                 h1 { {ui.text("auth.sign_in")} }
                 Status { state }
@@ -166,6 +167,7 @@ pub(in crate::app) fn OnboardingPage(mut state: Signal<AppState>) -> Element {
         SkipLink {}
         Header { state }
         main { class: "setup-wrap page-stack", id: CONTENT_ID, tabindex: "-1",
+            GatePreferences {}
             h1 { {ui.text("auth.setup")} }
             Status { state }
             if !cookie_complete {

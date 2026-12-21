@@ -1,4 +1,4 @@
-use super::common::{Field, HintFold, LoadError, Metric, ModalDialog, StatusMetric};
+use super::common::{ConfirmDialog, Field, HintFold, LoadError, Metric, StatusMetric};
 use super::hoyoverse_login::{Renewal, RenewalSection};
 use super::icons::{Glyph, Icon, Status, StatusMark};
 use crate::app::actions::{handle_api_error_for, spawn_action};
@@ -233,24 +233,26 @@ pub(super) fn CookieCard(state: Signal<AppState>, #[props(default)] cards: bool)
                 }
             }
             if confirming() {
-                ModalDialog { id: "remove-cookie-dialog", title: preferences.text("hoyolab.remove_cookie"), onclose: move |_| confirming.set(false),
-                    p { {preferences.text(consequences)} }
-                    div { class: "actions",
-                        Button { variant: ButtonVariant::Destructive, r#type: "button", onclick: move |_| {
-                            confirming.set(false);
-                            spawn_action(state, move |generation| async move {
-                                match crate::api::send("DELETE", "/me/hoyolab/cookie", None).await {
-                                    Ok(()) if generation_matches(state, generation) => {
-                                        set_status(state, "hoyolab.cookie_removed", "success");
-                                        refresh_gate(state, generation).await;
-                                    }
-                                    Ok(()) => {}
-                                    Err(error) => handle_api_error_for(state, generation, error),
+                ConfirmDialog {
+                    id: "remove-cookie-dialog".to_owned(),
+                    title: preferences.text("hoyolab.remove_cookie"),
+                    message: preferences.text(consequences).to_owned(),
+                    confirm: preferences.text("hoyolab.remove_cookie").to_owned(),
+                    danger: true,
+                    onclose: move |_| confirming.set(false),
+                    onconfirm: move |_| {
+                        confirming.set(false);
+                        spawn_action(state, move |generation| async move {
+                            match crate::api::send("DELETE", "/me/hoyolab/cookie", None).await {
+                                Ok(()) if generation_matches(state, generation) => {
+                                    set_status(state, "hoyolab.cookie_removed", "success");
+                                    refresh_gate(state, generation).await;
                                 }
-                            });
-                        }, {preferences.text("hoyolab.remove_cookie")} }
-                        Button { variant: ButtonVariant::Secondary, r#type: "button", onclick: move |_| confirming.set(false), {preferences.text("admin.cancel")} }
-                    }
+                                Ok(()) => {}
+                                Err(error) => handle_api_error_for(state, generation, error),
+                            }
+                        });
+                    },
                 }
             }
         }

@@ -26,7 +26,7 @@ const appLoginChallenge='E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
 const user={id:uid(1),username:'synthetic-admin',is_admin:true,active:true,must_change_password:true};
 const other={...user,id:uid(9),username:'synthetic-other',is_admin:false,active:false,must_change_password:false};
 let runPlan=['queued','running','success'];
-let verified=false,cookieSaved=false,notificationSaves=[],statusMode=null,accountsGame=null,challengeMode=null,calendarMode=null,historyMode=null,runProgress=[],passkeyDeletes=0,passkeys=[],credentialId,failLogout=false,allowLogin,allowSettings,expirePasswordSession=false,sessionExpired=false;
+let verified=false,cookieSaved=false,webhookConfigured=false,notificationSaves=[],statusMode=null,accountsGame=null,challengeMode=null,calendarMode=null,historyMode=null,runProgress=[],passkeyDeletes=0,passkeys=[],credentialId,failLogout=false,allowLogin,allowSettings,expirePasswordSession=false,sessionExpired=false;
 const createdUsers=[];
 const secondAdmin={...user,id:uid(14),username:'synthetic-second-admin',must_change_password:false};
 let failCreate=false,adminDeletes=0,loginFailureStatus=0,failPatch=false,passkeyHold=null,passkeyFail=false,releasePasskeys=()=>{},adminPatchHold=null,releaseAdminPatch=()=>{};
@@ -164,8 +164,8 @@ const server=http.createServer(async(req,res)=>{
    if(p==='/api/v1/me/api-tokens'&&req.method==='GET')return json(res,apiTokens);
    if(p==='/api/v1/me/api-tokens'){assert.equal(req.method,'POST');assert.deepEqual(Object.keys(body),['name','scope']);assert.deepEqual(body,{name:'Stream Deck',scope:'run'});const row={id:uid(60),name:body.name,scope:body.scope,created_at:hoursAgo(0),last_used_at:null};apiTokens=[row,...apiTokens];return json(res,{...row,token:'ahd_'+'5'.repeat(64)},201);}
    if(p===`/api/v1/me/api-tokens/${uid(60)}`){assert.equal(req.method,'DELETE');apiTokens=apiTokens.filter(row=>row.id!==uid(60));res.writeHead(204);return res.end();}
-   if(p==='/api/v1/me/notifications'&&req.method==='GET')return json(res,{webhook_configured:false,webhook_hint:null,webhook_format:'discord',language:'ja',events:{code_available:false,code_redeemed:true,code_action_required:true},app_events:{signed_in:true,code_available:false,code_redeemed:true,code_action_required:true},last_delivery_at:null,last_delivery_ok:null,resin_warn_hours:2,daily_reminder_time:'21:00',weekly_reminder_time:'15:00'});
-   if(p==='/api/v1/me/notifications'&&req.method==='PUT'){assert.ok(body.webhook_format);notificationSaves.push(body);res.writeHead(204);return res.end();}
+   if(p==='/api/v1/me/notifications'&&req.method==='GET')return json(res,{webhook_configured:webhookConfigured,webhook_hint:webhookConfigured?'https://example.test/…':null,webhook_format:'discord',language:'ja',events:{code_available:false,code_redeemed:true,code_action_required:true},app_events:{signed_in:true,code_available:false,code_redeemed:true,code_action_required:true},last_delivery_at:null,last_delivery_ok:null,resin_warn_hours:2,daily_reminder_time:'21:00',weekly_reminder_time:'15:00'});
+   if(p==='/api/v1/me/notifications'&&req.method==='PUT'){assert.ok(body.webhook_format);if('webhook_url' in body)webhookConfigured=body.webhook_url!==null;notificationSaves.push(body);res.writeHead(204);return res.end();}
    if(p==='/api/v1/me/settings/export'){assert.equal(req.method,'GET');return json(res,settingsExport);}
    if(p==='/api/v1/me/settings/import/preview'||p==='/api/v1/me/settings/import'){
     assert.equal(req.method,'POST');assert.equal(body.format,'ahd-settings');settingsImports.push({path:p,body});
@@ -406,6 +406,24 @@ try{
  assert.equal(await page.locator('#login-username').count(),1,'both methods share one username');
  assert.equal(await page.locator('a.skip-link').count(),1,'login page renders a skip link');
  assert.equal(await page.locator('main#content[tabindex="-1"]').count(),1,'login page exposes main#content target');
+ assert.equal(await page.locator('a.wordmark').count(),0,'signed-out header wordmark is not a link');
+ assert.equal(await page.locator('span.wordmark').evaluate(e=>getComputedStyle(e).cursor),'default');
+ // Theme and language controls are available before sign-in, and light primary CTAs use calibrated colors.
+ await page.locator('#gate-theme').selectOption('light');
+ await page.waitForFunction(()=>document.documentElement.getAttribute('data-theme')==='light');
+ const lightPrimary=await button('Sign in').evaluate(e=>{const s=getComputedStyle(e);return {bg:s.backgroundImage,color:s.color};});
+ assert.ok(lightPrimary.bg.includes('rgb(178, 17, 146)')&&lightPrimary.bg.includes('rgb(0, 114, 127)'),'light primary CTA uses calibrated gradient');
+ assert.equal(lightPrimary.color,'rgb(255, 255, 255)','light primary CTA uses white text');
+ await button('Sign in').hover();
+ await page.waitForFunction(()=>{const el=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Sign in');if(!el)return false;const bg=getComputedStyle(el).backgroundImage;return bg.includes('rgb(152, 14, 125)')&&bg.includes('rgb(0, 94, 105)');});
+ await page.mouse.move(0,0);
+ await page.locator('#gate-language').selectOption('ja');
+ await page.waitForFunction(()=>document.documentElement.getAttribute('lang')==='ja');
+ await page.locator('#gate-language').selectOption('en');
+ await page.locator('#gate-theme').selectOption('dark');
+ await page.waitForFunction(()=>document.documentElement.getAttribute('lang')==='en'&&document.documentElement.getAttribute('data-theme')==='dark');
+ await page.locator('#gate-theme').selectOption('system');
+ await page.waitForFunction(()=>document.documentElement.getAttribute('data-theme')==='dark');
  await eyes(['login-password']);
  const passkeyButton=page.locator('#login-passkey');
  assert.equal(await passkeyButton.count(),1);
@@ -474,19 +492,24 @@ try{
  assert.equal(await button('Sign out').count(),1,'setup permits logout');
  assert.equal(await page.locator('#current-password').count(),0,'mandatory setup never requests a login secret');
  assert.equal(await page.locator('#hoyolab-cookie').count(),0,'password gate hides Cookie actions');
- await page.locator('a.wordmark').click();await idle();
- assert.equal(await page.locator('#new-password').count(),1,'brand navigation cannot bypass onboarding');
+ assert.equal(await page.locator('a.wordmark').count(),0,'onboarding header wordmark is not a link');
+ assert.equal(await page.locator('span.wordmark').evaluate(e=>[e.tabIndex,getComputedStyle(e).cursor]).then(JSON.stringify),JSON.stringify([-1,'default']));
+ assert.equal(await page.locator('#gate-language').count(),1,'onboarding exposes language selector');
+ assert.equal(await page.locator('#gate-theme').count(),1,'onboarding exposes theme selector');
+ await page.locator('span.wordmark').click();await idle();
+ assert.equal(await page.locator('#new-password').count(),1,'brand text cannot bypass onboarding');
  assert.equal(await page.getByRole('heading',{name:'Dashboard',exact:true}).count(),0);
  assert.equal(counts.get('/api/v1/game-accounts')||0,0);
  await eyes(['new-password','confirm-password']);
- // The length rule shows only as the error once a password breaks it (no standing hint line).
+ // The length rule is shown up front in plain character terms via aria-describedby.
  assert.equal(await page.locator('#new-password-rules').count(),0);
- assert.equal(await page.locator('#new-password').getAttribute('aria-describedby'),null);
+ assert.equal(await page.locator('#new-password-hint').innerText(),'12+ characters');
+ assert.equal(await page.locator('#new-password').getAttribute('aria-describedby'),'new-password-hint');
  assert.equal(await page.locator('#new-password-error').count(),0,'no error before input');
  await page.locator('#new-password').fill('short');await page.locator('#new-password').press('Tab');
- assert.equal(await page.locator('#new-password-error').innerText(),'Currently 5 bytes; use 12–256 bytes (a full-width character counts as 3).');
+ assert.equal(await page.locator('#new-password-error').innerText(),'Use at least 12 characters (currently 5).');
  assert.equal(await page.locator('#new-password').getAttribute('aria-invalid'),'true');
- assert.equal(await page.locator('#new-password').getAttribute('aria-describedby'),'new-password-error');
+ assert.equal(await page.locator('#new-password').getAttribute('aria-describedby'),'new-password-hint new-password-error');
  // Confirm mismatch is reported beside the field and makes no request.
  await page.locator('#new-password').fill('synthetic-permanent-password-123');
  await page.locator('#confirm-password').fill('synthetic-mismatch');
@@ -768,6 +791,9 @@ try{
  await capHelpButton.click();await capTip.waitFor();
  await page.locator('h1').click();await capTip.waitFor({state:'detached'});
  assert.equal(await capHelpButton.getAttribute('aria-expanded'),'false','a press outside closes it');
+ await capHelpButton.click();await capTip.waitFor();
+ await page.keyboard.press('Tab');await capTip.waitFor({state:'detached'});
+ assert.equal(await capHelpButton.getAttribute('aria-expanded'),'false','tabbing out closes the help tip');
  assert.deepEqual(errors,[]);
  // Nothing recorded yet: the empty state stays visible on one line, with nothing to fold.
  await starrail.locator('.cap-history .cap-history-head').getByText('No history recorded yet.',{exact:true}).waitFor();
@@ -1187,24 +1213,29 @@ try{
  });
  assert.deepEqual(notificationGrid,{columns:2,cards:3,wide:true,pair:true});
  assert.equal(await page.locator('#settings-panel .field-hint:not(#webhook-url-hint)').count(),0,'only the Webhook URL keeps its data-loss line');
- // Invalid reminder fields are blocked client-side with aria-invalid, field errors, and focus.
+ // Reminders use the shared Hour/Minute select picker and show the server timezone.
+ assert.equal(await page.locator('#daily-reminder-hour option').count(),24);
+ assert.equal(await page.locator('#daily-reminder-minute option').count(),60);
+ assert.equal(await page.locator('#weekly-reminder-hour option').count(),24);
+ assert.equal(await page.locator('#weekly-reminder-minute option').count(),60);
+ await page.locator('#daily-reminder-timezone').waitFor();
+ // Invalid resin warning hours are blocked client-side with aria-invalid, field error, and focus.
  await page.locator('#resin-warn').fill('0');
- await page.locator('#daily-reminder').fill('25:00');
  await page.locator('.settings-actions button').first().click();
  assert.equal(notificationSaves.length,saves,'invalid reminder values are not sent');
  assert.equal(await page.locator('#resin-warn').getAttribute('aria-invalid'),'true');
- assert.equal(await page.locator('#daily-reminder').getAttribute('aria-invalid'),'true');
  await page.locator('#resin-warn-error').waitFor();
- await page.locator('#daily-reminder-error').waitFor();
  assert.equal(await page.evaluate(()=>document.activeElement?.id),'resin-warn','focus moves to the first invalid reminder field');
  await page.locator('#resin-warn').fill('2');
- await page.locator('#daily-reminder').fill('21:00');
+ await page.locator('#daily-reminder-hour').selectOption('09');
+ await page.locator('#daily-reminder-minute').selectOption('05');
  assert.equal(await page.locator('#settings-panel .field-error').count(),0,'editing invalid fields clears their errors');
  await page.locator('.settings-actions button').first().click();
  await page.locator('.status.success').waitFor();
  assert.equal(notificationSaves.length,saves+1);
  await page.waitForFunction(()=>document.activeElement?.matches('.settings-actions button:first-child'),null,{timeout:3000});
  const saved=notificationSaves.at(-1);
+ assert.equal(saved.daily_reminder_time,'09:05');
  assert.equal(saved.events.reward_failed,true);
  assert.equal(saved.events.code_redeemed,true);assert.equal(saved.events.code_action_required,true);
  // The code summary row switches both per-run summaries (new codes and results) together.
@@ -1214,6 +1245,24 @@ try{
  assert.deepEqual([notificationSaves.at(-1).events.code_available,notificationSaves.at(-1).events.code_redeemed],[false,false]);
  assert.ok(!('app_events' in saved),'the web keeps the app choices');
  assert.ok(!('webhook_url' in saved),'an empty URL field keeps the stored URL');
+ // Removing a webhook asks for confirmation and sends stored values instead of dirty edits.
+ webhookConfigured=true;
+ await page.locator('#settings-tab-uids').click();await page.locator('#settings-tab-notifications').click();await idle();
+ await page.locator('#resin-warn').fill('0');
+ const beforeRemove=notificationSaves.length;
+ await button('Remove webhook').click();
+ const webhookDialog=page.locator('#remove-webhook-dialog');
+ await webhookDialog.waitFor();
+ assert.deepEqual(await webhookDialog.locator('.actions button').allInnerTexts(),['Cancel','Remove webhook']);
+ await webhookDialog.getByRole('button',{name:'Cancel',exact:true}).click();
+ await webhookDialog.waitFor({state:'detached'});
+ assert.equal(notificationSaves.length,beforeRemove,'cancelling webhook removal sends nothing');
+ await button('Remove webhook').click();await webhookDialog.waitFor();
+ await webhookDialog.getByRole('button',{name:'Remove webhook',exact:true}).click();await idle();
+ assert.equal(notificationSaves.length,beforeRemove+1);
+ assert.equal(notificationSaves.at(-1).webhook_url,null);
+ assert.equal(notificationSaves.at(-1).resin_warn_hours,2,'webhook removal sends stored values, not dirty edits');
+ webhookConfigured=false;
  // Redemption codes: a mode per UID, the last result, summary chips, entry validation,
  // history with the official link for notify-only codes, redeem now and the action-required state.
  await settings('codes');
@@ -1538,11 +1587,14 @@ try{
  // The dashboard hint: one chip, action required first, otherwise the codes redeemed in 24 hours.
  codeRedemption={...codeRedemption,action_required:'cookie_invalid',action_at:hoursAgo(1)};
  await page.locator('a.wordmark').click();await dashboard();await page.locator('#code-hint .status-mark[data-status=warn]').waitFor();
- assert.deepEqual(await page.locator('#code-hint .status-mark').evaluate(mark=>[mark.dataset.status,mark.querySelector('.status-short').textContent,mark.title]),['warn','Action','Code redemption needs action (see Settings, Codes)']);
+ assert.deepEqual(await page.locator('#code-hint .status-mark').evaluate(mark=>[mark.dataset.status,mark.querySelector('.status-short').textContent,mark.title]),['warn','Action needed','Code redemption needs action (see Settings, Codes)']);
+ assert.ok((await page.locator('#code-hint').boundingBox()).height>=48,'code hint button meets 48px touch target');
+ await page.locator('#code-hint').click();await idle();
+ await page.waitForURL(origin+'/settings/codes');
  codeRedemption={...codeRedemption,action_required:null,action_at:null};
- await page.reload();await dashboard();await page.locator('#code-hint .status-mark[data-status=done]').waitFor();
+ await page.locator('a.wordmark').click();await dashboard();await page.locator('#code-hint .status-mark[data-status=done]').waitFor();
  assert.equal(await page.locator('#code-hint .status-mark').getAttribute('title'),'1 code redeemed in the last 24 hours','one code reads in the singular');
- assert.equal(await page.locator('#code-hint li').count(),1,'one chip at most');
+ assert.equal(await page.locator('#code-hint').count(),1,'one chip at most');
  assert.deepEqual(errors,[],'the codes tab raises no browser errors');
  // HoYoverse login and automatic renewal (approved mockup, variant A): the steps run inline in
  // the link tab, never in a dialog; Geetest is a local stand-in on its real URLs (the CSP is the
@@ -1781,6 +1833,7 @@ try{
  await page.locator('#settings-tab-transfer').click();await idle();
  await page.waitForURL(origin+'/settings/transfer');
  assert.equal(await page.title(),'Settings transfer – AHD');
+ assert.equal(await page.locator('#settings-panel > .settings-grid').evaluate(grid=>getComputedStyle(grid).alignItems),'start','short settings cards do not stretch into hollow boxes');
  const [download]=await Promise.all([page.waitForEvent('download'),page.locator('#transfer-download').click()]);
  assert.equal(download.suggestedFilename(),'ahd-settings-2026-11-09.json');
  assert.deepEqual(JSON.parse(fs.readFileSync(await download.path(),'utf8')),settingsExport,'the download is the export as returned');
@@ -1830,6 +1883,7 @@ try{
  await page.locator('a.wordmark').click();await dashboard();
  assert.equal(new URL(page.url()).pathname,'/dashboard');
  assert.equal(new URL(page.url()).hash,'');
+ assert.ok((await page.locator('a.wordmark').getAttribute('aria-label')).startsWith('AHD'),'signed-in wordmark keeps AHD in its accessible name');
  await page.goto(origin+'/settings');
  await page.locator('#settings-tab-uids[aria-selected=true]').waitFor();await idle();
  await page.waitForURL(origin+'/settings/games');
@@ -2085,6 +2139,7 @@ try{
  await button('Remove Cookie').click();
  const removeDialog=page.locator('#remove-cookie-dialog');
  await removeDialog.waitFor();
+ assert.deepEqual(await removeDialog.locator('.actions button').allInnerTexts(),['Cancel','Remove Cookie']);
  assert.ok((await removeDialog.innerText()).includes('automatic claiming turns OFF'));
  await removeDialog.getByRole('button',{name:'Cancel',exact:true}).click();
  await removeDialog.waitFor({state:'detached'});
@@ -2329,7 +2384,7 @@ try{
   const cards=[...grid.querySelectorAll(':scope > section.panel')].map(card=>card.getBoundingClientRect());
   return [getComputedStyle(grid).gridTemplateColumns.split(' ').length,cards.length,cards.slice(0,3).every(card=>Math.abs(card.top-cards[0].top)<1),Math.round(cards[3].width)===Math.round(grid.getBoundingClientRect().width)];
  }),[3,4,true,true]);
- assert.equal(await page.locator('#settings-panel .field-hint:not(.item-meta):not(.fold *)').count(),0,'no standing hint lines on the security tab');
+ assert.equal(await page.locator('#settings-panel .field-hint:not(.item-meta):not(.fold *):not(#new-password-hint)').count(),0,'only the new password expectation stays as a standing hint on the security tab');
  const [tokenName,tokenScope]=await pairBoxes(['api-token-name','api-token-scope']);
  assert.deepEqual(tokenScope,tokenName,`token scope select lines up with the name input: ${JSON.stringify({tokenScope,tokenName})}`);
  await eyes(['current-password','new-password','confirm-password']);
@@ -2338,9 +2393,12 @@ try{
  assert.equal(await page.locator('#login-username').count(),0);
  // A client-side failure must be retranslated in place, without retrying the mutation.
  const passwordRequestsBeforeLanguage=counts.get('/api/v1/me/password');
- const passwordValidation='Use a matching new password of 12–256 bytes. Ordinary changes also require your current password.';
+ const passwordValidation='Use a matching new password of at least 12 characters. Ordinary changes also require your current password.';
  await button('Change password').click();await idle();
  await page.locator('.status.error').getByText(passwordValidation,{exact:true}).waitFor();
+ assert.equal(await page.locator('.live-region').getAttribute('role'),'alert');
+ assert.equal(await page.locator('.live-region').getAttribute('aria-live'),'assertive');
+ assert.equal(await page.locator('.status.error .status-content > svg[aria-hidden=true]').count(),1,'error banner includes a leading icon');
  assert.equal(await page.locator('#current-password-error').innerText(),'Enter your current password.');
  assert.equal(await page.locator('#new-password-error').innerText(),'Enter a new password.');
  assert.ok(await page.locator('#current-password').evaluate(e=>e===document.activeElement),'focus moves to the first problem');
@@ -2351,8 +2409,8 @@ try{
  }
  await openMenu();await drawer.getByRole('combobox',{name:'Language',exact:true}).selectOption('ja');
  await page.waitForFunction(()=>['current-password','new-password','confirm-password'].every(id=>document.getElementById(id)?.type==='password'));
- await page.locator('.status.error').getByText('新しいパスワードは12〜256バイトで確認欄と一致する必要があります。通常の変更には現在のパスワードも必要です。',{exact:true}).waitFor();
- assert.equal(await page.locator('.live-region').getAttribute('aria-live'),'polite');
+ await page.locator('.status.error').getByText('新しいパスワードは12文字以上で確認欄と一致する必要があります。通常の変更には現在のパスワードも必要です。',{exact:true}).waitFor();
+ assert.equal(await page.locator('.live-region').getAttribute('aria-live'),'assertive');
  assert.equal(await page.locator('#settings-tab-security').getAttribute('aria-label'),'セキュリティ');
  await page.setViewportSize({width:375,height:812});
  assert.equal(await page.locator('#settings-tab-security').innerText(),'セキュリティ','the tab keeps its name at mobile width');
@@ -2422,8 +2480,18 @@ try{
  assert.equal(await sessionList.locator('li').count(),3);
  assert.ok((await sessionList.locator('li').first().innerText()).includes('This browser'));
  assert.equal(await sessionList.locator('li').first().getByRole('button').count(),0,'the current session signs out from the menu');
- await page.getByRole('button',{name:'Sign out the Safari · iOS session',exact:true}).click();await idle();
+ await page.getByRole('button',{name:'Sign out the Safari · iOS session',exact:true}).click();
+ const sessionDialog=page.locator('#session-revoke-dialog-'+uid(51));
+ await sessionDialog.waitFor();
+ assert.deepEqual(await sessionDialog.locator('.actions button').allInnerTexts(),['Cancel','Sign out']);
+ await sessionDialog.getByRole('button',{name:'Cancel',exact:true}).click();
+ await sessionDialog.waitFor({state:'detached'});
+ assert.equal(await sessionList.locator('li').count(),3,'cancelled sign-out keeps the session');
+ await page.getByRole('button',{name:'Sign out the Safari · iOS session',exact:true}).click();await sessionDialog.waitFor();
+ await sessionDialog.getByRole('button',{name:'Sign out',exact:true}).click();await idle();
  await page.locator('.status.success').getByText('The session is signed out.',{exact:true}).waitFor();
+ assert.equal(await page.locator('.live-region').getAttribute('role'),'status');
+ assert.equal(await page.locator('.status.success .status-content > svg[aria-hidden=true]').count(),1,'success banner includes a leading icon');
  assert.equal(await sessionList.locator('li').count(),2);
  await button('Sign out all other sessions').click();
  assert.ok((await page.locator('#sessions-revoke-dialog').innerText()).includes('1 session(s)'));
@@ -2570,7 +2638,7 @@ try{
  assert.equal(await page.locator('.admin-users tbody tr').count(),1);
  await page.locator('#admin-search').fill('');
  assert.equal(await ownRow.getByRole('button',{name:'Remove admin',exact:true}).count()+await ownRow.getByRole('button',{name:'Make admin',exact:true}).count(),1);
- assert.ok(await ownRow.getByRole('button',{name:/admin$/}).isDisabled(),'an administrator cannot change their own role');
+ assert.equal(await ownRow.getByRole('button',{name:/admin$/}).getAttribute('aria-disabled'),'true','an administrator cannot change their own role');
  assert.equal(await page.getByRole('table',{name:'Manage users',exact:true}).count(),1);
  const actionColumns=await page.locator('.admin-user-actions').evaluateAll(rows=>rows.map(row=>[...row.querySelectorAll('button')].map(button=>Math.round(button.getBoundingClientRect().x))));
  assert.deepEqual(actionColumns[0],actionColumns[1],'all lifecycle action columns align despite different password labels');
@@ -2589,11 +2657,15 @@ try{
  await page.waitForFunction(tip=>{const s=getComputedStyle(tip);return s.visibility==='hidden'&&s.opacity==='0';},changeTip);
  assert.ok(await ownRow.getByRole('button',{name:'Change password',exact:true}).evaluate(e=>e===document.activeElement),'Escape keeps focus on the button');
  await ownRow.locator('.icon-action').filter({has:page.getByRole('button',{name:'Delete user',exact:true})}).hover();
- assert.ok(await tipShown('Delete user'),'hovering a disabled action still names it');
+ assert.ok(await tipShown('Delete user'),'hovering an unavailable action still names it');
+ await ownRow.locator('.icon-action').filter({has:page.getByRole('button',{name:'Delete user',exact:true})}).locator('.tip').hover();
+ assert.ok(await tipShown('Delete user'),'tooltip remains visible when hovered');
+ await ownRow.getByRole('button',{name:'Delete user',exact:true}).focus();
+ assert.ok(await tipShown('Delete user'),'keyboard focus reaches unavailable actions and reveals the tooltip');
  await page.mouse.move(0,0);await page.evaluate(()=>document.activeElement.blur());
  assert.equal(await page.getByText('The last active administrator cannot be disabled or deleted.',{exact:true}).count(),0,'protection warning is not permanent UI');
- assert.ok(await ownRow.getByRole('button',{name:'Disable',exact:true}).isDisabled());
- assert.ok(await ownRow.getByRole('button',{name:'Delete user',exact:true}).isDisabled());
+ assert.equal(await ownRow.getByRole('button',{name:'Disable',exact:true}).getAttribute('aria-disabled'),'true');
+ assert.equal(await ownRow.getByRole('button',{name:'Delete user',exact:true}).getAttribute('aria-disabled'),'true');
  // Disabled actions drop the fill and use a dashed outline in both themes.
  const peerRow=page.getByRole('row').filter({has:page.getByRole('rowheader',{name:new RegExp('^'+other.username)})});
  const look=locator=>locator.evaluate(e=>{const s=getComputedStyle(e);return {background:s.backgroundColor,border:s.borderTopStyle,color:s.color};});
@@ -2604,6 +2676,14 @@ try{
   assert.equal(enabled.border,'solid',theme+' enabled delete');
   assert.notEqual(enabled.background,'rgba(0, 0, 0, 0)',theme+' enabled delete keeps its fill');
   assert.notEqual(disabled.color,enabled.color,theme+' disabled text is muted');
+  const waitLook=async(locator,expected,message)=>{const handle=await locator.elementHandle();try{await page.waitForFunction(([e,exp])=>{const s=getComputedStyle(e);return Object.entries(exp).every(([k,v])=>s[k]===v);},[handle,expected],{timeout:3000});}catch(err){const actual=await locator.evaluate(e=>{const s=getComputedStyle(e);return {backgroundColor:s.backgroundColor,color:s.color,borderTopColor:s.borderTopColor};});throw new Error(`${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);}finally{await handle.dispose();}};
+  const peerDelete=peerRow.getByRole('button',{name:'Delete user',exact:true});
+  await peerDelete.hover();
+  await waitLook(peerDelete,theme==='dark'?{backgroundColor:'rgb(67, 38, 54)',color:'rgb(255, 178, 189)'}:{backgroundColor:'rgb(248, 213, 223)',color:'rgb(164, 42, 70)'},theme+' destructive hover uses AHD tokens');
+  const peerDisable=peerRow.getByRole('button',{name:'Re-enable',exact:true});
+  await peerDisable.hover();
+  await waitLook(peerDisable,{backgroundColor:theme==='dark'?'rgb(49, 43, 62)':'rgb(228, 224, 235)'},theme+' secondary hover uses AHD surface');
+  await page.mouse.move(0,0);
  }
  await page.evaluate(()=>document.documentElement.setAttribute('data-theme','dark'));
  assert.equal(await ownRow.getByRole('button',{name:'Reissue password',exact:true}).count(),0,'self-reissue would revoke the only session able to receive the generated secret');

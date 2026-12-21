@@ -42,6 +42,107 @@ pub(crate) fn focus(id: &str) {
     ));
 }
 
+/// Saves the currently focused element before the busy fieldset disables it.
+pub(crate) fn remember_active_focus(token: u64) {
+    let _ = document::eval(&format!(
+        "window.__ahdActionFocus = window.__ahdActionFocus || {{}}; \
+         const el = document.activeElement; \
+         window.__ahdActionFocus[{token}] = (el && el !== document.body && el !== document.documentElement) ? el : null;"
+    ));
+}
+
+/// Restores lost focus to the error banner or the saved trigger once the busy shell unlocks.
+pub(crate) fn settle_focus(token: u64, status_id: &str, new_error: bool) {
+    let _ = document::eval(&format!(
+        r#"(async () => {{
+          const map = window.__ahdActionFocus;
+          const trigger = map ? map[{token}] : null;
+          if (map) delete map[{token}];
+          const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+          for (let i = 0; i < 10; i++) {{
+            await wait(30);
+            if (!trigger || !trigger.isConnected || !trigger.matches(':disabled')) break;
+          }}
+          const isLost = () => {{
+            const active = document.activeElement;
+            return !active || active === document.body || active === document.documentElement;
+          }};
+          const tryFocus = (el) => {{
+            if (!el || !el.isConnected) return false;
+            try {{
+              if (el.matches(':disabled')) return false;
+              el.focus();
+              return !isLost();
+            }} catch (_) {{
+              return false;
+            }}
+          }};
+          if (isLost()) {{
+            if ({new_error}) {{
+              const status = document.getElementById({status_id});
+              if (!tryFocus(status)) tryFocus(trigger);
+            }} else {{
+              tryFocus(trigger);
+            }}
+          }}
+        }})().catch(() => {{}});"#,
+        status_id = quoted(status_id),
+    ));
+}
+
+/// Remasks a revealed password input on window blur, backgrounding, or focus leaving the control.
+pub(crate) struct PasswordMask {
+    id: u64,
+    task: Task,
+}
+
+impl PasswordMask {
+    pub(crate) fn attach(control_id: &str, on_mask: EventHandler<()>) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let script = format!(
+            r#"
+            const key = {id};
+            const controlId = {control_id};
+            const mask = () => {{ try {{ dioxus.send(true); }} catch (_) {{}} }};
+            const onFocusOut = (event) => {{
+              const input = document.getElementById(controlId);
+              const control = input && input.parentElement;
+              if (control && control.contains(event.target) && !control.contains(event.relatedTarget)) mask();
+            }};
+            window.addEventListener("blur", mask);
+            document.addEventListener("visibilitychange", mask);
+            document.addEventListener("focusout", onFocusOut);
+            window.__ahdPasswordMasks = window.__ahdPasswordMasks || {{}};
+            window.__ahdPasswordMasks[key] = () => {{
+              window.removeEventListener("blur", mask);
+              document.removeEventListener("visibilitychange", mask);
+              document.removeEventListener("focusout", onFocusOut);
+            }};
+            "#,
+            control_id = quoted(control_id),
+        );
+        let mut eval = document::eval(&script);
+        let task = spawn(async move {
+            while eval.recv::<bool>().await.is_ok() {
+                on_mask.call(());
+            }
+        });
+        Self { id, task }
+    }
+}
+
+impl Drop for PasswordMask {
+    fn drop(&mut self) {
+        self.task.cancel();
+        let _ = document::eval(&format!(
+            "const remove = window.__ahdPasswordMasks && window.__ahdPasswordMasks[{id}]; \
+             if (remove) {{ delete window.__ahdPasswordMasks[{id}]; remove(); }}",
+            id = self.id
+        ));
+    }
+}
+
 /// Scrolls the parent of `id` sideways just enough to show it (scrolling tab bars).
 pub(crate) fn reveal_horizontally(id: &str) {
     let _ = document::eval(&format!(

@@ -1,6 +1,8 @@
 //! Personal notification settings: per-notice choices for this device (app) and the
 //! Webhook, reminder times and the Webhook itself, saved together.
-use super::common::{Field, LoadError, Skeleton, focus_element};
+use super::common::{
+    ConfirmDialog, Field, LoadError, ServerTimeNote, Skeleton, TimePicker, focus_element,
+};
 use super::icons::{Glyph, Icon, Status, StatusMark};
 use crate::app::actions::{handle_api_error_for, spawn_action};
 use crate::app::data::{load_admin_notifications, load_notifications};
@@ -140,9 +142,9 @@ impl ReminderErrors {
         if self.warn_hours.is_some() {
             Some("resin-warn")
         } else if self.daily.is_some() {
-            Some("daily-reminder")
+            Some("daily-reminder-hour")
         } else if self.weekly.is_some() {
-            Some("weekly-reminder")
+            Some("weekly-reminder-hour")
         } else {
             None
         }
@@ -191,6 +193,33 @@ fn personal_payload(form: &PersonalForm, webhook_url: Option<Value>, app: bool) 
         payload["webhook_url"] = url;
     }
     payload
+}
+
+/// Removes only the stored personal webhook URL without committing unsaved form edits.
+fn remove_personal_webhook_payload(
+    view: &crate::models::PersonalNotificationView,
+    app: bool,
+) -> Value {
+    let stored = PersonalForm {
+        format: view.channel.webhook_format.clone(),
+        language: view.channel.language.clone(),
+        events: view.channel.events.clone(),
+        app_events: view.app_events.clone(),
+        warn_hours: view.resin_warn_hours,
+        daily: view.daily_reminder_time.clone(),
+        weekly: view.weekly_reminder_time.clone(),
+    };
+    personal_payload(&stored, Some(Value::Null), app)
+}
+
+/// Removes only the stored admin webhook URL without committing unsaved form edits.
+fn remove_admin_webhook_payload(view: &NotificationChannelView) -> Value {
+    json!({
+        "webhook_url": null,
+        "webhook_format": view.webhook_format,
+        "language": view.language,
+        "events": view.events,
+    })
 }
 
 #[component]
@@ -248,9 +277,21 @@ fn PersonalChannelCard(
         }
     });
     let mut warn_hours_input = use_signal(|| view.resin_warn_hours.to_string());
-    let mut daily = use_signal(|| view.daily_reminder_time.clone());
-    let mut weekly = use_signal(|| view.weekly_reminder_time.clone());
+    let daily = use_signal(|| view.daily_reminder_time.clone());
+    let weekly = use_signal(|| view.weekly_reminder_time.clone());
     let mut errors = use_signal(ReminderErrors::default);
+    let mut confirming_remove = use_signal(|| false);
+    let stored_view = view.clone();
+    let offset = state
+        .read()
+        .server
+        .as_ref()
+        .map(|server| server.timezone_offset.clone());
+    let zone = state
+        .read()
+        .server
+        .as_ref()
+        .and_then(|server| server.timezone.clone());
     let mut validate_and_form = move || -> Option<PersonalForm> {
         let daily_value = daily();
         let weekly_value = weekly();
@@ -321,29 +362,47 @@ fn PersonalChannelCard(
                         p { id: "resin-warn-error", class: "field-error", role: "alert", {ui.text(key)} }
                     }
                 }
-                Field { id: "daily-reminder", label: ui.text("notifications.daily_reminder_time"),
-                    input { id: "daily-reminder", r#type: "text", pattern: "([01][0-9]|2[0-3]):[0-5][0-9]", maxlength: "5",
-                        "aria-invalid": reminder_errors.daily.is_some().then_some("true"),
-                        "aria-describedby": reminder_errors.daily.is_some().then_some("daily-reminder-error"),
-                        value: "{daily}",
-                        oninput: move |event| {
-                            daily.set(event.value());
-                            errors.write().daily = None;
-                        },
+                fieldset { class: "time-field", id: "daily-reminder",
+                    legend { {ui.text("notifications.daily_reminder_time")} }
+                    TimePicker {
+                        hour_id: "daily-reminder-hour".to_owned(),
+                        minute_id: "daily-reminder-minute".to_owned(),
+                        value: daily,
+                        describedby: Some(if reminder_errors.daily.is_some() {
+                            "daily-reminder-timezone daily-reminder-error".to_owned()
+                        } else {
+                            "daily-reminder-timezone".to_owned()
+                        }),
+                        onchange: move |_| errors.write().daily = None,
+                    }
+                    ServerTimeNote {
+                        id: "daily-reminder-timezone".to_owned(),
+                        time: daily(),
+                        offset: offset.clone(),
+                        zone: zone.clone(),
                     }
                     if let Some(key) = reminder_errors.daily {
                         p { id: "daily-reminder-error", class: "field-error", role: "alert", {ui.text(key)} }
                     }
                 }
-                Field { id: "weekly-reminder", label: ui.text("notifications.weekly_reminder_time"),
-                    input { id: "weekly-reminder", r#type: "text", pattern: "([01][0-9]|2[0-3]):[0-5][0-9]", maxlength: "5",
-                        "aria-invalid": reminder_errors.weekly.is_some().then_some("true"),
-                        "aria-describedby": reminder_errors.weekly.is_some().then_some("weekly-reminder-error"),
-                        value: "{weekly}",
-                        oninput: move |event| {
-                            weekly.set(event.value());
-                            errors.write().weekly = None;
-                        },
+                fieldset { class: "time-field", id: "weekly-reminder",
+                    legend { {ui.text("notifications.weekly_reminder_time")} }
+                    TimePicker {
+                        hour_id: "weekly-reminder-hour".to_owned(),
+                        minute_id: "weekly-reminder-minute".to_owned(),
+                        value: weekly,
+                        describedby: Some(if reminder_errors.weekly.is_some() {
+                            "weekly-reminder-timezone weekly-reminder-error".to_owned()
+                        } else {
+                            "weekly-reminder-timezone".to_owned()
+                        }),
+                        onchange: move |_| errors.write().weekly = None,
+                    }
+                    ServerTimeNote {
+                        id: "weekly-reminder-timezone".to_owned(),
+                        time: weekly(),
+                        offset: offset.clone(),
+                        zone: zone.clone(),
                     }
                     if let Some(key) = reminder_errors.weekly {
                         p { id: "weekly-reminder-error", class: "field-error", role: "alert", {ui.text(key)} }
@@ -395,23 +454,7 @@ fn PersonalChannelCard(
             }
             div { class: "button-row",
                 if configured {
-                    Button { variant: ButtonVariant::Destructive, r#type: "button", onclick: {
-                        move |_| {
-                            let Some(chosen) = validate_and_form() else { return; };
-                            let payload = personal_payload(&chosen, Some(Value::Null), crate::platform::APP);
-                            spawn_action(state, move |generation| async move {
-                                match crate::api::send("PUT", "/me/notifications", Some(payload)).await {
-                                    Ok(()) if generation_matches(state, generation) => {
-                                        follow_device(&chosen);
-                                        set_status(state, "notifications.webhook_removed", "success");
-                                        load_notifications(state).await;
-                                    }
-                                    Ok(()) => {}
-                                    Err(error) => handle_api_error_for(state, generation, error),
-                                }
-                            });
-                        }
-                    }, {ui.text("notifications.remove_webhook")} }
+                    Button { variant: ButtonVariant::Destructive, r#type: "button", onclick: move |_| confirming_remove.set(true), {ui.text("notifications.remove_webhook")} }
                 }
                 Button { variant: ButtonVariant::Secondary, r#type: "button", disabled: !configured, onclick: move |_| {
                     spawn_action(state, move |generation| async move {
@@ -430,6 +473,33 @@ fn PersonalChannelCard(
                         }
                     });
                 }, {ui.text("notifications.test")} }
+            }
+        }
+        if confirming_remove() {
+            ConfirmDialog {
+                id: "remove-webhook-dialog".to_owned(),
+                title: ui.text("notifications.remove_webhook"),
+                message: ui.text("notifications.remove_webhook_confirm").to_owned(),
+                confirm: ui.text("notifications.remove_webhook").to_owned(),
+                danger: true,
+                onclose: move |_| confirming_remove.set(false),
+                onconfirm: {
+                    let stored_view = stored_view.clone();
+                    move |_| {
+                        confirming_remove.set(false);
+                        let payload = remove_personal_webhook_payload(&stored_view, crate::platform::APP);
+                        spawn_action(state, move |generation| async move {
+                            match crate::api::send("PUT", "/me/notifications", Some(payload)).await {
+                                Ok(()) if generation_matches(state, generation) => {
+                                    set_status(state, "notifications.webhook_removed", "success");
+                                    load_notifications(state).await;
+                                }
+                                Ok(()) => {}
+                                Err(error) => handle_api_error_for(state, generation, error),
+                            }
+                        });
+                    }
+                },
             }
         }
         div { class: "settings-actions wide",
@@ -587,6 +657,8 @@ fn AdminEditor(state: Signal<AppState>, view: NotificationChannelView) -> Elemen
     let events = use_signal(|| view.events.clone());
     let configured = view.webhook_configured;
     let hint = view.webhook_hint.clone();
+    let stored_view = view.clone();
+    let mut confirming_remove = use_signal(|| false);
     rsx! {
         div { class: "form-stack",
             dl { class: "metric-list",
@@ -640,24 +712,7 @@ fn AdminEditor(state: Signal<AppState>, view: NotificationChannelView) -> Elemen
                     });
                 }, {ui.text("notifications.save")} }
                 if configured {
-                    Button { variant: ButtonVariant::Destructive, r#type: "button", onclick: move |_| {
-                        let payload = json!({
-                            "webhook_url": null,
-                            "webhook_format": format(),
-                            "language": language(),
-                            "events": events(),
-                        });
-                        spawn_action(state, move |generation| async move {
-                            match crate::api::send("PUT", "/admin/notifications", Some(payload)).await {
-                                Ok(()) if generation_matches(state, generation) => {
-                                    set_status(state, "notifications.webhook_removed", "success");
-                                    load_admin_notifications(state).await;
-                                }
-                                Ok(()) => {}
-                                Err(error) => handle_api_error_for(state, generation, error),
-                            }
-                        });
-                    }, {ui.text("notifications.remove_webhook")} }
+                    Button { variant: ButtonVariant::Destructive, r#type: "button", onclick: move |_| confirming_remove.set(true), {ui.text("notifications.remove_webhook")} }
                 }
                 Button { variant: ButtonVariant::Secondary, r#type: "button", disabled: !configured, onclick: move |_| {
                     spawn_action(state, move |generation| async move {
@@ -676,6 +731,33 @@ fn AdminEditor(state: Signal<AppState>, view: NotificationChannelView) -> Elemen
                         }
                     });
                 }, {ui.text("notifications.test")} }
+            }
+        }
+        if confirming_remove() {
+            ConfirmDialog {
+                id: "admin-remove-webhook-dialog".to_owned(),
+                title: ui.text("notifications.remove_webhook"),
+                message: ui.text("notifications.remove_webhook_confirm").to_owned(),
+                confirm: ui.text("notifications.remove_webhook").to_owned(),
+                danger: true,
+                onclose: move |_| confirming_remove.set(false),
+                onconfirm: {
+                    let stored_view = stored_view.clone();
+                    move |_| {
+                        confirming_remove.set(false);
+                        let payload = remove_admin_webhook_payload(&stored_view);
+                        spawn_action(state, move |generation| async move {
+                            match crate::api::send("PUT", "/admin/notifications", Some(payload)).await {
+                                Ok(()) if generation_matches(state, generation) => {
+                                    set_status(state, "notifications.webhook_removed", "success");
+                                    load_admin_notifications(state).await;
+                                }
+                                Ok(()) => {}
+                                Err(error) => handle_api_error_for(state, generation, error),
+                            }
+                        });
+                    }
+                },
             }
         }
     }
@@ -816,6 +898,35 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_webhook_sends_stored_server_values_only() {
+        let personal = crate::models::PersonalNotificationView {
+            channel: NotificationChannelView {
+                webhook_configured: true,
+                webhook_hint: Some("https://example.test/…".into()),
+                webhook_format: "discord".into(),
+                language: "ja".into(),
+                events: BTreeMap::from([("reward_failed".into(), true)]),
+                last_delivery_at: None,
+                last_delivery_ok: None,
+            },
+            app_events: BTreeMap::from([("signed_in".into(), true)]),
+            resin_warn_hours: 3,
+            daily_reminder_time: "21:00".into(),
+            weekly_reminder_time: "15:00".into(),
+        };
+        let web_payload = remove_personal_webhook_payload(&personal, false);
+        assert!(web_payload["webhook_url"].is_null());
+        assert_eq!(web_payload["resin_warn_hours"], 3);
+        assert_eq!(web_payload["daily_reminder_time"], "21:00");
+        assert!(web_payload.get("app_events").is_none());
+        let app_payload = remove_personal_webhook_payload(&personal, true);
+        assert_eq!(app_payload["app_events"], json!({"signed_in": true}));
+        let admin_payload = remove_admin_webhook_payload(&personal.channel);
+        assert!(admin_payload["webhook_url"].is_null());
+        assert_eq!(admin_payload["events"], json!({"reward_failed": true}));
+    }
+
+    #[test]
     fn reminder_validation_mirrors_server_rules_and_reports_first_invalid_field() {
         assert_eq!(parse_warn_hours("1"), Some(1));
         assert_eq!(parse_warn_hours(" 24 "), Some(24));
@@ -844,10 +955,10 @@ mod tests {
 
         let (hours, errors) = validate_reminders("12", "24:00", "bad");
         assert_eq!(hours, Some(12));
-        assert_eq!(errors.first_id(), Some("daily-reminder"));
+        assert_eq!(errors.first_id(), Some("daily-reminder-hour"));
 
         let (hours, errors) = validate_reminders("12", "08:00", "bad");
         assert_eq!(hours, Some(12));
-        assert_eq!(errors.first_id(), Some("weekly-reminder"));
+        assert_eq!(errors.first_id(), Some("weekly-reminder-hour"));
     }
 }

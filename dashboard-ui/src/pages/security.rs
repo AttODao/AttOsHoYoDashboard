@@ -1,5 +1,5 @@
 use super::common::{
-    Field, LoadError, Metric, ModalDialog, PasswordInput, Skeleton, focus_element,
+    ConfirmDialog, Field, LoadError, Metric, ModalDialog, PasswordInput, Skeleton, focus_element,
 };
 use super::disclosure::{Fold, HelpTip};
 use super::icons::{Glyph, Icon, Status, StatusMark};
@@ -296,6 +296,16 @@ fn valid_password_change(mandatory: bool, current: &str, next: &str, confirm: &s
     (mandatory || !current.is_empty()) && password_length_ok(next) && next == confirm
 }
 
+fn password_length_error_key(next: &str) -> &'static str {
+    if next.is_empty() {
+        "security.new_password_required"
+    } else if next.len() > 256 {
+        "security.password_too_long_error"
+    } else {
+        "security.password_length_error"
+    }
+}
+
 #[component]
 pub(super) fn PasswordCard(mut state: Signal<AppState>, title: &'static str) -> Element {
     let ui = use_preferences();
@@ -317,13 +327,17 @@ pub(super) fn PasswordCard(mut state: Signal<AppState>, title: &'static str) -> 
         confirmation.write().clear();
     });
     let next_bytes = new_password.read().len();
+    let next_chars = new_password.read().chars().count();
     let length_error = !password_length_ok(&new_password.read())
         && (submitted() || (left_new() && next_bytes > 0));
     let mismatch_error = *confirmation.read() != *new_password.read()
         && (submitted() || (left_confirm() && !confirmation.read().is_empty()));
     let current_error = !mandatory && submitted() && current.read().is_empty();
-    // The length rule shows as the error once a too short or too long password is left.
-    let new_described = length_error.then(|| "new-password-error".to_owned());
+    let new_described = Some(if length_error {
+        "new-password-hint new-password-error".to_owned()
+    } else {
+        "new-password-hint".to_owned()
+    });
     rsx! {
         section { class: "panel",
             h3 { "{title}" }
@@ -374,10 +388,12 @@ pub(super) fn PasswordCard(mut state: Signal<AppState>, title: &'static str) -> 
                         PasswordInput { id: "new-password", value: new_password, autocomplete: "new-password",
                             describedby: new_described,
                             invalid: length_error, onblur: move |_| left_new.set(true) }
+                        p { id: "new-password-hint", class: "field-hint", {ui.text("security.new_password_hint")} }
                         if length_error {
                             p { id: "new-password-error", class: "field-error",
                                 if next_bytes == 0 { {ui.text("security.new_password_required")} }
-                                else { {ui.format("security.password_length_error", &[("count", &next_bytes.to_string())])} }
+                                else if next_bytes > 256 { {ui.format(password_length_error_key(&new_password.read()), &[("count", &next_bytes.to_string())])} }
+                                else { {ui.format(password_length_error_key(&new_password.read()), &[("count", &next_chars.to_string())])} }
                             }
                         }
                     }
@@ -598,6 +614,7 @@ fn SessionList(state: Signal<AppState>) -> Element {
 #[component]
 fn SessionRow(state: Signal<AppState>, session: SessionView) -> Element {
     let ui = use_preferences();
+    let mut confirming = use_signal(|| false);
     let label = session
         .user_agent
         .as_deref()
@@ -617,7 +634,20 @@ fn SessionRow(state: Signal<AppState>, session: SessionView) -> Element {
             if !session.current {
                 Button { variant: ButtonVariant::Secondary, r#type: "button",
                     "aria-label": ui.format("security.sign_out_session_label", &[("browser", &label)]),
-                    onclick: move |_| {
+                    onclick: move |_| confirming.set(true),
+                    {ui.text("shell.sign_out")}
+                }
+            }
+            if confirming() {
+                ConfirmDialog {
+                    id: format!("session-revoke-dialog-{id}"),
+                    title: ui.text("security.sign_out_session_title"),
+                    message: ui.format("security.sign_out_session_confirm", &[("browser", &label)]),
+                    confirm: ui.text("shell.sign_out").to_owned(),
+                    danger: true,
+                    onclose: move |_| confirming.set(false),
+                    onconfirm: move |_| {
+                        confirming.set(false);
                         spawn_action(state, move |generation| async move {
                             match crate::api::send("DELETE", &format!("/me/sessions/{id}"), None).await {
                                 Ok(()) if generation_matches(state, generation) => {
@@ -629,7 +659,6 @@ fn SessionRow(state: Signal<AppState>, session: SessionView) -> Element {
                             }
                         });
                     },
-                    {ui.text("shell.sign_out")}
                 }
             }
         }
@@ -717,5 +746,17 @@ mod tests {
         assert!(password_length_ok(&"あ".repeat(4)));
         assert!(password_length_ok(&"あ".repeat(85)));
         assert!(!password_length_ok("あいう"));
+        assert_eq!(
+            password_length_error_key(""),
+            "security.new_password_required"
+        );
+        assert_eq!(
+            password_length_error_key("short"),
+            "security.password_length_error"
+        );
+        assert_eq!(
+            password_length_error_key(&"a".repeat(257)),
+            "security.password_too_long_error"
+        );
     }
 }

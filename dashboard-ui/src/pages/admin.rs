@@ -529,8 +529,9 @@ fn AdminUserRow(
 }
 
 /// One per-user action as an icon button. `name` is its accessible name and the tooltip,
-/// which shows on hover and on keyboard focus (a disabled action cannot take focus, so
-/// it shows on hover only and keeps its accessible name). The confirmation dialog repeats the name before anything runs.
+/// which shows on hover and on keyboard focus (unavailable actions use `aria-disabled` so
+/// keyboard and touch users can still focus them and read their name). The confirmation
+/// dialog repeats the name before anything runs.
 #[component]
 fn RowActionButton(
     icon: Icon,
@@ -552,7 +553,17 @@ fn RowActionButton(
                     dismissed.set(true);
                 }
             },
-            Button { variant, r#type: "button", disabled, "aria-label": name, onclick: move |event| onclick.call(event),
+            Button {
+                variant,
+                r#type: "button",
+                "aria-disabled": disabled.then_some("true"),
+                "data-unavailable": disabled.then_some("true"),
+                "aria-label": name,
+                onclick: move |event| {
+                    if !disabled {
+                        onclick.call(event);
+                    }
+                },
                 Glyph { icon }
             }
             span { class: "tip", "aria-hidden": "true", "{name}" }
