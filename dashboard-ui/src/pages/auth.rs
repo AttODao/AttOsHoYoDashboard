@@ -1,9 +1,9 @@
 use super::app_server::ServerSetting;
-use super::common::{Field, PasswordInput};
+use super::common::{Field, PasswordInput, focus_element};
 use super::hoyolab::CookieCard;
 use super::icons::{Glyph, Icon};
 use super::security::PasswordCard;
-use super::shell::{Header, Status};
+use super::shell::{CONTENT_ID, Header, SkipLink, Status};
 use crate::app::actions::{handle_api_error_for, spawn_action};
 use crate::app::navigation::open_web_version;
 use crate::app::preferences::use_preferences;
@@ -40,14 +40,22 @@ pub(in crate::app) fn LoginPage(mut state: Signal<AppState>, app_login: bool) ->
     let ui = use_preferences();
     let mut username = use_signal(String::new);
     let mut password = use_signal(String::new);
+    let mut username_invalid = use_signal(|| false);
+    let mut password_invalid = use_signal(|| false);
+    use_effect(move || {
+        if !password.read().is_empty() {
+            password_invalid.set(false);
+        }
+    });
     use_drop(move || {
         username.write().clear();
         password.write().clear();
     });
 
     rsx! {
+        SkipLink {}
         Header { state }
-        main { class: "auth-layout",
+        main { class: "auth-layout", id: CONTENT_ID, tabindex: "-1",
             section { class: "panel auth-panel",
                 h1 { {ui.text("auth.sign_in")} }
                 Status { state }
@@ -63,13 +71,20 @@ pub(in crate::app) fn LoginPage(mut state: Signal<AppState>, app_login: bool) ->
                 form { onsubmit: move |event| {
                     event.prevent_default();
                     if state.read().busy { return; }
-                    // Keep the username for a retry; only the secret is cleared.
+                    // Keep the username for a retry; only the secret is cleared when submitting.
                     let user = username.read().clone();
-                    let pass = std::mem::take(&mut *password.write());
-                    if !password_fields_complete(&user, &pass) {
+                    let user_missing = user.trim().is_empty();
+                    let pass_missing = password.read().is_empty();
+                    if !password_fields_complete(&user, &password.read()) {
+                        username_invalid.set(user_missing);
+                        password_invalid.set(pass_missing);
                         set_status(state, "auth.enter_your_username_and_credentials", "error");
+                        focus_element(if user_missing { "login-username" } else { "login-password" });
                         return;
                     }
+                    username_invalid.set(false);
+                    password_invalid.set(false);
+                    let pass = std::mem::take(&mut *password.write());
                     spawn_action(state, move |generation| async move {
                         let result = crate::api::send("POST", "/auth/login", Some(json!({"username": user, "password": pass}))).await;
                         match result {
@@ -83,10 +98,17 @@ pub(in crate::app) fn LoginPage(mut state: Signal<AppState>, app_login: bool) ->
                     });
                 },
                     Field { id: "login-username", label: ui.text("admin.username"),
-                        input { id: "login-username", autocomplete: "username webauthn", value: "{username}", oninput: move |event| username.set(event.value()) }
+                        input { id: "login-username", autocomplete: "username webauthn",
+                            "aria-invalid": username_invalid().then_some("true"),
+                            value: "{username}",
+                            oninput: move |event| {
+                                username.set(event.value());
+                                username_invalid.set(false);
+                            }
+                        }
                     }
                     Field { id: "login-password", label: ui.text("auth.password"),
-                        PasswordInput { id: "login-password", value: password, autocomplete: "current-password" }
+                        PasswordInput { id: "login-password", value: password, autocomplete: "current-password", invalid: password_invalid() }
                     }
                     div { class: "auth-submit",
                         Button { r#type: "submit",
@@ -112,7 +134,12 @@ pub(in crate::app) fn LoginPage(mut state: Signal<AppState>, app_login: bool) ->
                         });
                     }, Glyph { icon: Icon::Key } {ui.text("auth.use_passkey")} }
                     if crate::platform::APP {
-                        Button { variant: ButtonVariant::Secondary, r#type: "button", onclick: move |_| crate::app::browser_login::start(state),
+                        Button { variant: ButtonVariant::Secondary, r#type: "button",
+                            onclick: move |_| {
+                                if state.read().busy { return; }
+                                password.write().clear();
+                                crate::app::browser_login::start(state);
+                            },
                             Glyph { icon: Icon::External }
                             {ui.text("auth.sign_in_in_browser")}
                         }
@@ -136,8 +163,9 @@ pub(in crate::app) fn OnboardingPage(mut state: Signal<AppState>) -> Element {
         .is_some_and(|o| o.password_change_required);
     let cookie_complete = onboarding.as_ref().is_some_and(|o| o.cookie_setup_complete);
     rsx! {
+        SkipLink {}
         Header { state }
-        main { class: "setup-wrap page-stack",
+        main { class: "setup-wrap page-stack", id: CONTENT_ID, tabindex: "-1",
             h1 { {ui.text("auth.setup")} }
             Status { state }
             if !cookie_complete {

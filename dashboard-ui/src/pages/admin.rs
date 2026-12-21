@@ -157,9 +157,9 @@ fn AdminCard(state: Signal<AppState>) -> Element {
                                 label { r#for: "admin-search", {prefs.text("admin.search_users")} }
                                 input { id: "admin-search", r#type: "search", autocomplete: "off", value: "{search}", oninput: move |event| search.set(event.value()) }
                             }
-                            div { class: "checkbox-row",
+                            label { class: "checkbox-row", r#for: "admin-attention-only",
                                 input { id: "admin-attention-only", r#type: "checkbox", checked: attention_only(), onchange: move |event| attention_only.set(event.checked()) }
-                                label { r#for: "admin-attention-only", {prefs.format("admin.needs_attention_only", &[("count", &attention.to_string())])} }
+                                span { {prefs.format("admin.needs_attention_only", &[("count", &attention.to_string())])} }
                             }
                         }
                         if shown.is_empty() { p { role: "status", {prefs.text("admin.no_matching_users")} } }
@@ -539,8 +539,19 @@ fn RowActionButton(
     disabled: bool,
     onclick: EventHandler<MouseEvent>,
 ) -> Element {
+    let mut dismissed = use_signal(|| false);
     rsx! {
-        span { class: "icon-action",
+        span {
+            class: "icon-action",
+            "data-dismissed": dismissed().then_some("true"),
+            onmouseenter: move |_| dismissed.set(false),
+            onfocusin: move |_| dismissed.set(false),
+            onkeydown: move |event: KeyboardEvent| {
+                if event.key() == Key::Escape && !dismissed() {
+                    event.stop_propagation();
+                    dismissed.set(true);
+                }
+            },
             Button { variant, r#type: "button", disabled, "aria-label": name, onclick: move |event| onclick.call(event),
                 Glyph { icon }
             }

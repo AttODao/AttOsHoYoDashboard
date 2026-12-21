@@ -1,8 +1,9 @@
+use super::icons::{Glyph, Icon};
 use super::shell::{CONTENT_ID, Header, SkipLink, Status};
 use crate::app::data::load_docs;
 use crate::app::preferences::use_preferences;
 use crate::app::state::AppState;
-use crate::components::{Card, CardContent};
+use crate::components::{Button, ButtonVariant, Card, CardContent};
 use dioxus::prelude::*;
 use serde_json::Value;
 
@@ -13,6 +14,7 @@ pub(in crate::app) fn DocsPage(mut state: Signal<AppState>) -> Element {
         load_docs(state).await;
     });
     let doc = state.read().openapi.clone();
+    let error = state.read().openapi_error.clone();
     rsx! {
         SkipLink {}
         Header { state }
@@ -22,9 +24,23 @@ pub(in crate::app) fn DocsPage(mut state: Signal<AppState>) -> Element {
                 h1 { {ui.text("docs.title")} }
                 Card {
                     CardContent {
-                        if let Some(error) = &state.read().openapi_error { p { class: "warning", {ui.text(error)} } }
                         if let Some(doc) = doc {
+                            if let Some(error) = &error {
+                                p { class: "warning", role: "alert", {ui.text(error)} }
+                            }
                             OpenApiSummary { doc }
+                        } else if let Some(error) = error {
+                            div { class: "warning load-error", role: "alert",
+                                Glyph { icon: Icon::Failed }
+                                span { {ui.text(&error)} }
+                                Button { variant: ButtonVariant::Secondary, r#type: "button",
+                                    onclick: move |_| {
+                                        state.write().openapi_error = None;
+                                        spawn(async move { load_docs(state).await; });
+                                    },
+                                    {ui.text("common.retry")}
+                                }
+                            }
                         } else {
                             p { {ui.text("docs.loading")} }
                         }
@@ -68,11 +84,11 @@ fn OpenApiSummary(doc: Value) -> Element {
         .unwrap_or_default();
     rsx! {
         div { class: "docs-summary",
-            h2 { "{title}" }
+            h2 { id: "docs-api-title", "{title}" }
             p { {ui.format("docs.version", &[("version", &version)])} }
-            div { class: "table-wrap",
-                table {
-                    thead { tr { th { {ui.text("docs.path")} } th { {ui.text("docs.methods")} } } }
+            div { class: "table-wrap", role: "region", tabindex: "0", "aria-labelledby": "docs-api-title",
+                table { "aria-labelledby": "docs-api-title",
+                    thead { tr { th { scope: "col", {ui.text("docs.path")} } th { scope: "col", {ui.text("docs.methods")} } } }
                     tbody { for (path, methods) in paths { tr { td { code { "{path}" } } td { {methods.join(", ")} } } } }
                 }
             }
