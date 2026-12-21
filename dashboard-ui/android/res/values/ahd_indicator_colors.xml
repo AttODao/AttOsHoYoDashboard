@@ -2,11 +2,11 @@
 <resources>
     <!-- Widget parts shared by both games, light mode (dashboard.css [data-theme=light]:
          warning, warn-bg, text; "done" is the dashboard's mint for both games); dark mode is
-         values-night. The track is the text color at 14% (20% in dark mode). The panel, game
+         values-night. The track is the text color at 54% (44% in dark mode). The panel, game
          and quiet colors are ahd_widget_<game>_colors.xml. -->
     <color name="ahd_indicator_warn">#825000</color>
     <color name="ahd_indicator_warn_bg">#F9ECCF</color>
     <color name="ahd_indicator_done">#006A4E</color>
-    <color name="ahd_indicator_track">#24201C29</color>
+    <color name="ahd_indicator_track">#8A201C29</color>
     <color name="ahd_indicator_text">#201C29</color>
 </resources>
