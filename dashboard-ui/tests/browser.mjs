@@ -8,6 +8,7 @@ import path from 'node:path';
 import http from 'node:http';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
+import {createAuditReportSession} from './layout-audit.mjs';
 const require=createRequire(import.meta.url);
 const {chromium}=require(process.env.ATTOS_TEST_PLAYWRIGHT_MODULE || 'playwright');
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
@@ -316,6 +317,15 @@ const server=http.createServer(async(req,res)=>{
  }catch{failures.push(`${req.method} ${new URL(req.url,origin).pathname}: fixture assertion failed`);json(res,{error:'fixture_failure'},500);}
 });
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));origin=`http://localhost:${server.address().port}`;
+const layoutAuditReportPath=process.env.LAYOUT_AUDIT_REPORT||path.join(root,'target/layout-audit-report.json');
+const visualOutDir=process.env.VISUAL_OUT_DIR?path.resolve(process.env.VISUAL_OUT_DIR):null;
+const reducedMotionMode=!process.argv.includes('--normal-motion');
+// Tracked pre-existing layout audit items on origin/main (logged in layout-audit-report.json
+// under `allowlisted`, never silently dropped; any new/untracked violation fails strictly).
+const LAYOUT_AUDIT_ALLOWLIST=[];
+const auditSession=createAuditReportSession({reportPath:layoutAuditReportPath,allowlist:LAYOUT_AUDIT_ALLOWLIST});
+const captureVisual=async(name,opts={fullPage:true})=>{if(!visualOutDir)return;fs.mkdirSync(visualOutDir,{recursive:true});await page.screenshot({path:path.join(visualOutDir,`${name}.png`),...opts});};
+const auditLayout=async(scenario,opts={})=>auditSession.check(page,scenario,{consoleErrors:[],pageErrors:[...errors],...opts});
 let browser,page,stage='login';const errors=[];
 try{
  browser=await chromium.launch({headless:true,args:['--no-sandbox']});
@@ -326,7 +336,7 @@ try{
   const url=route.request().url();
   // An icon request can be cancelled while it waits (its image removed or the page moving on): ignore that.
   if(url===avatarIcon||url===itemIcon||url===awardIcon||url===bannerIcon)return route.fulfill({status:200,contentType:'image/png',body:fs.readFileSync(path.join(root,'dashboard-ui/assets/favicon.png'))}).catch(error=>{if(!/already handled/.test(error.message))throw error;});
-  return new URL(url).origin===origin?route.continue():route.abort();
+  return (new URL(url).origin===origin?route.continue():route.abort()).catch(error=>{if(!/already handled/.test(error.message))throw error;});
  });
  page=await context.newPage();
  page.on('pageerror',()=>errors.push('browser page error'));
@@ -681,6 +691,18 @@ try{
  await page.waitForFunction(()=>[...document.querySelectorAll('.expedition img')].every(image=>image.complete&&image.naturalWidth>0),'official-host icons load under production CSP');
  assert.equal(await starrail.getByRole('heading',{name:'Expeditions',exact:true}).count(),0);
  await page.screenshot({path:path.join(root,'target/ui-dashboard-desktop.png'),fullPage:true});
+ for(const [w,h] of [[1280,900],[1024,900],[768,1024],[412,915],[360,800]]){
+  await page.setViewportSize({width:w,height:h});await page.evaluate(()=>scrollTo(0,0));
+  await auditLayout(`dashboard-normal-en-dark-${w}${reducedMotionMode?'-reduced-motion':''}`);
+  await captureVisual(`dashboard-normal-en-dark-${w}`);
+ }
+ // Long-text resilience probe on a card heading/copy without mutating persisted state.
+ await page.setViewportSize({width:360,height:800});
+ await page.evaluate(()=>{const h=document.querySelector('#game-panel-genshin h2');if(h){h.dataset.origText=h.textContent;h.textContent='Genshin Impact SuperLongLocalizedServerRegionTitleWithoutSpaces2026';}});
+ await auditLayout('dashboard-long-text-360');
+ await page.evaluate(()=>{const h=document.querySelector('#game-panel-genshin h2');if(h&&h.dataset.origText!==undefined){h.textContent=h.dataset.origText;delete h.dataset.origText;}});
+ await page.setViewportSize({width:1280,height:900});
+ await starrail.waitFor({state:'visible'});
  await genshin.locator('img.expedition-icon').first().dispatchEvent('error');
  await genshin.locator('span.expedition-icon[role=img]').waitFor();
  assert.equal(await genshin.locator('span.expedition-icon').getAttribute('aria-label'),'Expedition 1','failed icon keeps its accessible label');
@@ -829,6 +851,8 @@ try{
  assert.equal(await starrail.locator('.warning-line[data-status=failed]').count(),1,'a failed fetch carries the failure symbol');
  assert.equal(await starrail.locator('.resource-block, .tile[data-tile]').count(),0,'no value is drawn without data');
  for(const contradiction of ['not the latest','may be out of date','No daily summary','network'])assert.ok(!(await starrail.innerText()).includes(contradiction),'failed fetch without data: '+contradiction);
+ await auditLayout('dashboard-failed-en-1280');
+ await captureVisual('dashboard-failed-en-1280');
  statusMode='stale';await starrail.getByRole('button',{name:'Refresh',exact:true}).click();
  await starrail.getByText('Data from 6 h ago (HoYoLAB is temporarily unavailable)',{exact:true}).waitFor();
  assert.ok(!(await starrail.innerText()).includes('http:503'),'raw codes stay out of the visible card');
@@ -841,6 +865,8 @@ try{
  assert.equal(await starrail.locator('.game-heading .freshness.stale .visually-hidden').textContent(),'Updated 6 h ago (out of date)','outdated data says so beside the game title');
  assert.equal(await starrail.locator('.warning-line[data-status=warn]').count(),1,'outdated data carries the warning symbol, not the failure symbol');
  assert.deepEqual(await detailsLast(),[true,true],'a failed fetch keeps its details at the card bottom');
+ await auditLayout('dashboard-stale-en-1280');
+ await captureVisual('dashboard-stale-en-1280');
  // A failed first summary says only why; the refresh button reloads it with the status.
  challengeMode='failed';await starrail.getByRole('button',{name:'Refresh',exact:true}).click();
  await starrail.locator('section.challenge-section').getByText('Could not load the records (The HoYoLAB battle record is private)',{exact:true}).waitFor();
@@ -902,6 +928,8 @@ try{
  const logoutGroup=await drawer.locator('.menu-logout-group').boundingBox();
  assert.ok(Math.abs((logoutAfter.y-logoutGroup.y)-(logoutGroup.y+logoutGroup.height-logoutAfter.y-logoutAfter.height))<1,'logout has equal space between its dividers');
  await page.screenshot({path:path.join(root,'target/ui-menu-desktop.png'),fullPage:true});
+ await auditLayout('dashboard-menu-open-1280');
+ await captureVisual('dashboard-menu-open-1280',{fullPage:false});
  assert.equal(await logoutButton.evaluate(e=>getComputedStyle(e).outlineOffset),'-3px','focus ring stays inside drawer');
  await page.waitForFunction(()=>!['transparent','rgba(0, 0, 0, 0)'].includes(getComputedStyle(document.getElementById('ahd-menu'),'::backdrop').backgroundColor));
  assert.ok(Math.abs(box.width-304)<1&&Math.abs(box.x+box.width-1280)<1);
@@ -937,6 +965,8 @@ try{
  assert.deepEqual(await page.evaluate(()=>window.__ahdFoldFirst),{'dashboard/cap-history/genshin':true},'the remembered state is there from the first paint');
  assert.equal(await page.locator('html').getAttribute('data-theme'),'light','theme persists across reload (DOM only)');
  assert.equal(await page.locator('html').getAttribute('lang'),'ja');
+ await auditLayout('dashboard-1280-light-ja');
+ await captureVisual('dashboard-1280-light-ja');
  await openMenu();await drawer.getByRole('combobox',{name:'言語',exact:true}).selectOption('en');
  await drawer.getByRole('combobox',{name:'Theme',exact:true}).waitFor();
  assert.equal(await drawer.getAttribute('aria-label'),'Account menu');
@@ -1379,10 +1409,15 @@ try{
  await page.setViewportSize({width:360,height:800});await page.waitForTimeout(50);
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),360,'no page overflow with the dialog at 360px');
  await page.screenshot({path:path.join(root,'target/ui-codes-bulk-dialog-en-360.png')});
- for(const width of [412,768]){await page.setViewportSize({width,height:900});await page.waitForTimeout(50);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width,'no page overflow with the dialog at '+width+'px');}
+ await auditLayout('codes-bulk-dialog-en-360');
+ await captureVisual('codes-bulk-dialog-en-360',{fullPage:false});
+ for(const width of [412,768]){await page.setViewportSize({width,height:900});await page.waitForTimeout(50);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width,'no page overflow with the dialog at '+width+'px');await auditLayout(`codes-bulk-dialog-en-${width}`);}
  await page.setViewportSize({width:1280,height:900});
+ await auditLayout('codes-bulk-dialog-en-1280-dark');
  const enTheme=await page.evaluate(()=>{const before=document.documentElement.dataset.theme;document.documentElement.dataset.theme='light';return before;});
  await page.waitForTimeout(50);await page.screenshot({path:path.join(root,'target/ui-codes-bulk-dialog-en-1280-light.png')});
+ await auditLayout('codes-bulk-dialog-en-1280-light');
+ await captureVisual('codes-bulk-dialog-en-1280-light',{fullPage:false});
  await page.evaluate(theme=>{if(theme===undefined)delete document.documentElement.dataset.theme;else document.documentElement.dataset.theme=theme;},enTheme);
  // Escape closes it and focus goes back to the button; nothing is sent.
  await page.keyboard.press('Escape');await page.locator('#codes-bulk-dialog').waitFor({state:'detached'});
@@ -2006,16 +2041,22 @@ try{
  const fits=async label=>assert.ok(await page.locator('main.container').evaluate(e=>e.scrollWidth<=e.clientWidth),label+' fits without sideways scrolling');
  await fits('1280px');
  await page.screenshot({path:path.join(root,'target/ui-events-1280-dark.png'),fullPage:true});
+ await auditLayout('events-1280-dark');
+ await captureVisual('events-1280-dark');
  await openMenu();await page.locator('#ahd-menu').getByRole('combobox',{name:'Theme',exact:true}).selectOption('light');
  await page.waitForFunction(()=>document.documentElement.dataset.theme==='light');
  await page.keyboard.press('Escape');await page.locator('#ahd-menu[open]').waitFor({state:'hidden'});await settled();
  await page.screenshot({path:path.join(root,'target/ui-events-1280-light.png'),fullPage:true});
+ await auditLayout('events-1280-light');
+ await captureVisual('events-1280-light');
  // Tablet: game tabs, one game at a time, still the horizontal timeline.
  await page.setViewportSize({width:768,height:1024});
  await page.waitForFunction(()=>document.getElementById('events-panel-genshin')?.getAttribute('role')==='tabpanel');
  assert.ok(await genshinTimeline.isVisible());assert.ok(await starrailEvents.isHidden());
  await fits('768px');
  await page.screenshot({path:path.join(root,'target/ui-events-768-light.png'),fullPage:true});
+ await auditLayout('events-768-light');
+ await captureVisual('events-768-light');
  // Phones: the timeline reads downwards, Now first, then announced items by start date.
  await page.setViewportSize({width:412,height:915});
  await genshinList.locator('li.event-card').first().waitFor();
@@ -2023,6 +2064,8 @@ try{
  assert.ok(await genshinList.evaluate(list=>list.getBoundingClientRect().width>200),'the list is shown');
  await fits('412px');
  await page.screenshot({path:path.join(root,'target/ui-events-412-light.png'),fullPage:true});
+ await auditLayout('events-412-light');
+ await captureVisual('events-412-light');
  await openMenu();await page.locator('#ahd-menu').getByRole('combobox',{name:'Theme',exact:true}).selectOption('dark');
  await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');
  await page.keyboard.press('Escape');await page.locator('#ahd-menu[open]').waitFor({state:'hidden'});await settled();
@@ -2035,6 +2078,8 @@ try{
  assert.match(firstRunning,/left$/,'running items count down to their end');
  await fits('360px');
  await page.screenshot({path:path.join(root,'target/ui-events-360-dark.png'),fullPage:true});
+ await auditLayout('events-360-dark');
+ await captureVisual('events-360-dark');
  await page.locator('#events-tab-genshin').focus();await page.keyboard.press('ArrowRight');
  await starrailEvents.locator('li.event-card').first().waitFor();assert.ok(await genshinEvents.isHidden());
  assert.ok(await page.locator('#events-tab-starrail').evaluate(e=>e===document.activeElement),'keyboard focus follows the tab');
@@ -2052,6 +2097,8 @@ try{
  assert.deepEqual(await genshinTimeline.locator('tr.tl-lane th').allInnerTexts(),['祈願','イベント','期間不明']);
  assert.match(await genshinTimeline.locator('tr.tl-months th').first().innerText(),/^\d{1,2}月$/);
  await page.screenshot({path:path.join(root,'target/ui-events-1280-ja.png'),fullPage:true});
+ await auditLayout('events-1280-ja');
+ await captureVisual('events-1280-ja');
  await openMenu();await page.locator('#ahd-menu').getByRole('combobox',{name:'言語',exact:true}).selectOption('en');
  await page.waitForFunction(()=>document.documentElement.lang==='en');
  await page.keyboard.press('Escape');await page.locator('#ahd-menu[open]').waitFor({state:'hidden'});await settled();
@@ -2623,6 +2670,7 @@ try{
  assert.ok((await page.locator('.admin-users tbody th').innerText()).startsWith(other.username));
  await page.locator('#admin-search').fill(user.username);
  await page.getByText('No matching users',{exact:true}).waitFor();
+ await auditLayout('admin-empty-search-1280');
  await page.locator('#admin-search').fill('');
  await attentionOnly.uncheck();
  assert.ok((await page.locator('.admin-users tbody tr').count())>=3);
@@ -2698,6 +2746,8 @@ try{
  secondAdmin.active=true;
  await menu('Settings');await menu('Administration');
  await page.screenshot({path:path.join(root,'target/ui-admin-desktop.png'),fullPage:true});
+ await auditLayout('admin-1280');
+ await captureVisual('admin-1280');
  await page.setViewportSize({width:390,height:844});
  assert.ok(await page.locator('main.container').evaluate(e=>e.scrollWidth<=e.clientWidth),'admin table scrolls within its wrapper on mobile');
  const tableFit=await page.locator('.admin-users').evaluate(wrap=>{const left=wrap.getBoundingClientRect().left;return {scrolls:wrap.scrollWidth>wrap.clientWidth,clipped:[...wrap.querySelectorAll('button')].filter(b=>{const r=b.getBoundingClientRect();return r.left-left<0||r.right-left>wrap.scrollWidth||b.scrollWidth>b.clientWidth;}).length,names:[...wrap.querySelectorAll('tbody th')].map(th=>th.getBoundingClientRect().width/parseFloat(getComputedStyle(th).fontSize))};});
@@ -2705,6 +2755,8 @@ try{
  assert.equal(tableFit.clipped,0,'admin actions lie fully inside the scrollable width');
  assert.ok(tableFit.names.every(width=>width>=8),'user names keep a readable column instead of one character per line');
  await page.screenshot({path:path.join(root,'target/ui-admin-mobile.png'),fullPage:true});
+ await auditLayout('admin-390');
+ await captureVisual('admin-390');
  await page.setViewportSize({width:1280,height:900});
  // The username rule shows only as the error of a name that breaks it.
  assert.equal(await page.locator('#admin-create-username-error, #admin-create-username-hint').count(),0);
@@ -2835,6 +2887,8 @@ try{
  await page.getByRole('columnheader',{name:'パス',exact:true}).waitFor();
  await page.getByRole('columnheader',{name:'メソッド',exact:true}).waitFor();
  assert.equal(await page.locator('html').getAttribute('lang'),'ja');
+ await auditLayout('docs-390-ja');
+ await captureVisual('docs-390-ja');
  assert.equal(counts.get('/openapi.json'),docsReads+2);
  assert.deepEqual([...counts].filter(([p])=>p.startsWith('/api/v1/')),apiBefore,'translated public docs still make no authenticated requests');
  // Besides language and theme only the open/closed state of folded sections persists.
@@ -2853,8 +2907,16 @@ try{
   await fresh.close();
  }
  assert.deepEqual(errors,[],'release CSP/Wasm errors');assert.deepEqual(failures,[]);
- console.log('Dioxus production browser regressions passed (synthetic implemented API fixtures; no live identity or backend authorization evidence).');
+ stage='layout-audit';
+ const auditSummary=auditSession.writeReport();
+ if(!auditSummary.ok){
+  const brief=auditSummary.scenarios.filter(s=>!s.ok).map(s=>({scenario:s.scenario,viewport:s.viewport,untracked:s.untracked.map(v=>({rule:v.rule,selector:v.selector||v.first?.selector,message:v.message}))}));
+  console.error('Layout audit untracked violations:',JSON.stringify(brief,null,2));
+ }
+ assert.equal(auditSummary.ok,true,'layout audit must have zero untracked violations');
+ console.log(`Dioxus production browser regressions passed (${auditSummary.scenarioCount} layout-audit scenarios, ${auditSummary.allowlistedViolations} tracked allowlisted; synthetic implemented API fixtures).`);
 }catch(error){
+ auditSession.writeReport();
  // Report only source location/type, never assertion values or Playwright call logs.
  const location=error.stack?.match(/browser\.mjs:\d+:\d+/)?.[0];
  console.error('Browser check failed:',JSON.stringify({stage,type:error.name,location,errors,failures,requests:Object.fromEntries(counts)}));
