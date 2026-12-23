@@ -61,6 +61,7 @@ in
   scripts.test-ui.exec = ''
     set -e
     cd "$DEVENV_ROOT"
+    node --test dashboard-ui/tests/layout-audit.test.mjs
     build-ui
     node dashboard-ui/tests/browser.mjs
     node dashboard-ui/tests/browser.mjs --normal-motion
