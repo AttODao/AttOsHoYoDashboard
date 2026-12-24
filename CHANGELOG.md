@@ -4,6 +4,14 @@
 
 1.8.0 まではアプリとwebで共通の版でした。以後はアプリ（タグ `vX.Y.Z`）とweb（タグ `web-vX.Y.Z`）で別の版を使い、見出しを `## [アプリ X.Y.Z] - 日付` / `## [web X.Y.Z] - 日付` に分けます。比較リンクは `[アプリ X.Y.Z]: …/compare/v<前のアプリ版>...vX.Y.Z`、`[web X.Y.Z]: …/compare/web-v<前のweb版>...web-vX.Y.Z`（webの最初だけ `v1.8.0...web-vX.Y.Z`）です。アプリの項目には、必要なwebの版があれば書きます。
 
+## [アプリ 2.6.2] - 2026-12-24
+
+Android アプリの組み込み FCM ディストリビュータを Messenger IPC 対応版へ更新し、実機で Google Play Services への Push 登録が完了しない問題を修正したアプリ単独のリリースです（#72）。サーバー側の変更はありません。
+
+### 修正
+
+- UnifiedPush の組み込み FCM ディストリビュータを `3.1.0`（Google Play Services との Messenger IPC 登録およびメッセージ ACK 対応）、コネクタを `3.3.6` へ更新し、旧 `TOKEN_REQUEST` ブロードキャストが応答しない端末でも Push 登録が完了するようにしました（#72）。
+
 ## [アプリ 2.6.1] - 2026-12-24
 
 Android アプリの Push 登録が停止する問題を修正し、同期フォールバックと Push ヘルス診断を強化したアプリ単独のリリースです（#70）。サーバー側の変更はありません。
@@ -616,6 +624,7 @@ webの最初の独立リリースです（1.8.0 まではアプリと共通の�
 
 - APIとDBマイグレーションの変更はありません（`src/` の変更なし）。コンテナイメージはタグから通常どおり作られます。
 
+[アプリ 2.6.2]: https://git.attodao.cc/AttODao/AttOsHoYoDashboard/compare/v2.6.1...v2.6.2
 [アプリ 2.6.1]: https://git.attodao.cc/AttODao/AttOsHoYoDashboard/compare/v2.6.0...v2.6.1
 [web 2.6.0]: https://git.attodao.cc/AttODao/AttOsHoYoDashboard/compare/web-v2.5.1...web-v2.6.0
 [アプリ 2.6.0]: https://git.attodao.cc/AttODao/AttOsHoYoDashboard/compare/v2.5.1...v2.6.0
