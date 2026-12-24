@@ -1,8 +1,9 @@
 //! UnifiedPush delivery to app installations: Web Push requests (RFC 8030) with
 //! aes128gcm payloads (RFC 8291) and VAPID (RFC 8292), using OpenSSL.
 //!
-//! A push only wakes the app, which then reads its inbox (`app.rs`); the payload carries no
-//! notice text, and the inbox cursor keeps a notice from being shown twice. Endpoints are
+//! Each push carries the encrypted notice (or silent dismiss) directly so closed or off-VPN
+//! Android devices display or clear notifications immediately without polling the origin first.
+//! The inbox (`app.rs`) stays populated as a fallback and catch-up log. Endpoints are
 //! user-supplied, so they follow the Webhook URL rules and are sealed like Webhook URLs.
 use super::{
     channel::Notifications,
@@ -10,12 +11,15 @@ use super::{
     secret::{self, Purpose},
 };
 use crate::dashboard::{
-    auth::sessions::Identity,
-    db::entities::app_device,
+    auth::{
+        accounts::require_ready,
+        sessions::{Credential, Identity, reauthenticate},
+    },
+    db::entities::{app_device, app_notification},
     error::{Error, Result},
     hoyolab::credentials::CookieKey,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use openssl::{
     bn::{BigNum, BigNumContext},
     derive::Deriver,
@@ -32,25 +36,243 @@ use reqwest::{Client, Url};
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, sea_query::Expr};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
 const VAPID_PURPOSE: &[u8] = b"attoshoyodashboard:app-push-vapid:v1";
 const RECORD_SIZE: u32 = 4096;
+/// Safe plaintext cap well below the 4096-byte RFC 8291 single-record limit.
+const MAX_PLAINTEXT_BYTES: usize = 3000;
 /// UnifiedPush endpoints are at most 1000 bytes.
 const MAX_ENDPOINT: usize = 1000;
-/// The wake-up the app acts on; it names no notice and holds no secret.
-const PAYLOAD: &[u8] = br#"{"type":"inbox"}"#;
-/// Undelivered wake-ups replace each other on the push server (RFC 8030 section 5.4).
-const TOPIC: &str = "ahd-inbox";
-/// A wake-up older than this is pointless: the app's 15-minute poll has read the inbox.
-const TTL_SECONDS: &str = "3600";
+/// TTL for regular notifications (24h).
+const TTL_NOTICE_SECONDS: &str = "86400";
+/// TTL for silent dismisses and live test probes (1h).
+const TTL_EPHEMERAL_SECONDS: &str = "3600";
+/// Minimum spacing before a new notice bypasses an active failure backoff.
+const NEW_NOTICE_BYPASS_MIN_GAP: Duration = Duration::from_secs(5);
+const BACKOFF_STEPS_SECS: [u64; 6] = [5, 15, 45, 120, 300, 900];
+
+/// Semantic Android notification channel for a notice kind.
+pub(super) fn channel_for_kind(kind: &str) -> &'static str {
+    match kind {
+        "resource_near_cap"
+        | "resource_full"
+        | "expeditions_done"
+        | "transformer_ready"
+        | "daily_unfinished"
+        | "weekly_unfinished"
+        | "realm_currency_full" => "ahd_ch_game",
+        _ => "ahd_ch_account",
+    }
+}
+
+/// RFC 8030 §5.4 Topic header: 32 URL-safe base64 characters derived from the notice subject.
+pub(super) fn topic(subject: &str) -> String {
+    let digest = Sha256::digest(subject.as_bytes());
+    b64url(&digest[..24])
+}
+
+/// Encrypted direct payload carried inside a Web Push message.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct DirectPayload {
+    #[serde(rename = "type")]
+    pub(super) kind_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) id: Option<i64>,
+    pub(super) kind: String,
+    pub(super) subject: String,
+    pub(super) channel: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) link: Option<String>,
+    pub(super) dismiss: bool,
+}
+
+impl DirectPayload {
+    pub(super) fn notice(entry: &app_notification::Model) -> Self {
+        Self {
+            kind_type: "notice".to_owned(),
+            id: Some(entry.id),
+            kind: entry.kind.clone(),
+            subject: entry.tag.clone(),
+            channel: channel_for_kind(&entry.kind).to_owned(),
+            title: Some(entry.title.clone()),
+            body: Some(entry.body.clone()),
+            link: Some(entry.url.clone()),
+            dismiss: false,
+        }
+    }
+
+    pub(super) fn dismiss(subject: &str) -> Self {
+        Self {
+            kind_type: "notice".to_owned(),
+            id: None,
+            kind: "dismiss".to_owned(),
+            subject: subject.to_owned(),
+            channel: "ahd_ch_game".to_owned(),
+            title: None,
+            body: None,
+            link: None,
+            dismiss: true,
+        }
+    }
+
+    /// Serializes to UTF-8 JSON guaranteed to stay within `MAX_PLAINTEXT_BYTES`.
+    pub(super) fn encode(&self) -> Vec<u8> {
+        let raw = serde_json::to_vec(self).unwrap_or_else(|_| br#"{"type":"inbox"}"#.to_vec());
+        if raw.len() <= MAX_PLAINTEXT_BYTES {
+            return raw;
+        }
+        let mut trimmed = self.clone();
+        if let Some(body) = &mut trimmed.body {
+            *body = truncate_bytes(body, 600);
+        }
+        if let Some(title) = &mut trimmed.title {
+            *title = truncate_bytes(title, 200);
+        }
+        serde_json::to_vec(&trimmed).unwrap_or_else(|_| br#"{"type":"inbox"}"#.to_vec())
+    }
+}
+
+fn truncate_bytes(text: &str, max_bytes: usize) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        if out.len() + ch.len_utf8() > max_bytes {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// One push request to deliver: encrypted plaintext, RFC 8030 headers, and backoff policy.
+pub(super) struct PushDelivery {
+    pub(super) plaintext: Vec<u8>,
+    pub(super) topic: String,
+    pub(super) ttl: &'static str,
+    pub(super) urgency: &'static str,
+    pub(super) is_new_notice: bool,
+    pub(super) force: bool,
+}
+
+impl PushDelivery {
+    pub(super) fn for_notice(entry: &app_notification::Model) -> Self {
+        let payload = DirectPayload::notice(entry);
+        let ttl = if entry.kind == "test" {
+            TTL_EPHEMERAL_SECONDS
+        } else {
+            TTL_NOTICE_SECONDS
+        };
+        Self {
+            plaintext: payload.encode(),
+            topic: topic(&entry.tag),
+            ttl,
+            urgency: "high",
+            is_new_notice: true,
+            force: entry.kind == "test",
+        }
+    }
+
+    pub(super) fn for_dismiss(subject: &str) -> Self {
+        let payload = DirectPayload::dismiss(subject);
+        Self {
+            plaintext: payload.encode(),
+            topic: topic(subject),
+            ttl: TTL_EPHEMERAL_SECONDS,
+            urgency: "high",
+            is_new_notice: true,
+            force: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BackoffEntry {
+    attempts: usize,
+    last_attempt_at: Instant,
+    next_at: Instant,
+}
+
+/// Per-device transient push backoff; a fresh notice bypasses stale backoff after a short gap.
+#[derive(Default)]
+pub(super) struct BackoffTracker {
+    entries: Mutex<HashMap<Uuid, BackoffEntry>>,
+}
+
+impl BackoffTracker {
+    pub(super) fn should_skip(
+        &self,
+        device_id: Uuid,
+        now: Instant,
+        is_new_notice: bool,
+        force: bool,
+    ) -> bool {
+        if force {
+            return false;
+        }
+        let guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(entry) = guard.get(&device_id) else {
+            return false;
+        };
+        if now >= entry.next_at {
+            return false;
+        }
+        if is_new_notice
+            && now.saturating_duration_since(entry.last_attempt_at) >= NEW_NOTICE_BYPASS_MIN_GAP
+        {
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn record_success(&self, device_id: Uuid) {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&device_id);
+    }
+
+    pub(super) fn record_failure(
+        &self,
+        device_id: Uuid,
+        now: Instant,
+        retry_after_secs: Option<u64>,
+    ) {
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let attempts = guard.get(&device_id).map_or(0, |e| e.attempts) + 1;
+        let wait_secs = retry_after_secs
+            .map(|secs| secs.clamp(5, 900))
+            .unwrap_or_else(|| {
+                BACKOFF_STEPS_SECS[(attempts - 1).min(BACKOFF_STEPS_SECS.len() - 1)]
+            });
+        guard.insert(
+            device_id,
+            BackoffEntry {
+                attempts,
+                last_attempt_at: now,
+                next_at: now + Duration::from_secs(wait_secs),
+            },
+        );
+    }
+}
 
 /// Outcomes of push requests since the server started.
 #[derive(Default)]
@@ -61,11 +283,11 @@ pub(super) struct Stats {
 }
 
 impl Stats {
-    fn record(&self, outcome: Outcome) {
+    fn record(&self, outcome: &Outcome) {
         let counter = match outcome {
             Outcome::Sent => &self.sent,
-            Outcome::Gone => &self.gone,
-            Outcome::Failed => &self.failed,
+            Outcome::Gone(_) => &self.gone,
+            Outcome::RejectedPayload(_) | Outcome::Failed { .. } => &self.failed,
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }
@@ -79,13 +301,19 @@ impl Stats {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Outcome {
-    /// Accepted by the push server.
+    /// Accepted by the push server (2xx).
     Sent,
-    /// The push server reports the subscription as gone (404/410), or it is unusable.
-    Gone,
-    Failed,
+    /// The push server reports the subscription as gone (404/410) or VAPID-mismatched (401/403).
+    Gone(&'static str),
+    /// The push server rejected this single payload (400/413): keep the valid subscription.
+    RejectedPayload(u16),
+    /// Transient push service / transport failure (429/5xx/network).
+    Failed {
+        code: String,
+        retry_after_secs: Option<u64>,
+    },
 }
 
 fn b64url(bytes: &[u8]) -> String {
@@ -311,6 +539,20 @@ pub(in crate::dashboard) struct PushView {
     vapid_public_key: String,
     /// Whether the server holds a push subscription for this installation.
     registered: bool,
+    /// Last time a push service returned 2xx for this installation.
+    push_ok_at: Option<DateTime<Utc>>,
+    /// Sanitized error code from the last failed push, if any.
+    push_error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(in crate::dashboard) struct TestPushView {
+    /// True iff the push service accepted the live test push (HTTP 2xx) right now.
+    pub(in crate::dashboard) delivered_to_fcm: bool,
+    /// "ok" | "failing" | "gone" | "none".
+    pub(in crate::dashboard) push_state: &'static str,
+    /// Sanitized reason when not delivered (never an endpoint or upstream retcode).
+    pub(in crate::dashboard) error: Option<String>,
 }
 
 fn client() -> Option<&'static Client> {
@@ -327,49 +569,91 @@ fn client() -> Option<&'static Client> {
         .as_ref()
 }
 
-/// One wake-up to one subscription. Errors never include the endpoint.
-async fn send_one(key: &CookieKey, subject: Option<&str>, subscription: &PushInput) -> Outcome {
+/// One push request to one subscription. Errors never include the endpoint.
+async fn send_one(
+    key: &CookieKey,
+    subject: Option<&str>,
+    subscription: &PushInput,
+    delivery: &PushDelivery,
+) -> Outcome {
     let (Ok(receiver), Ok(auth)) = (
         b64url_decode(&subscription.p256dh),
         b64url_decode(&subscription.auth),
     ) else {
-        return Outcome::Gone;
+        return Outcome::Gone("invalid_keys");
     };
-    let body = match encrypt(PAYLOAD, &receiver, &auth) {
+    let body = match encrypt(&delivery.plaintext, &receiver, &auth) {
         Ok(body) => body,
-        Err(Error::Invalid(_)) => return Outcome::Gone,
-        Err(_) => return Outcome::Failed,
+        Err(Error::Invalid(_)) => return Outcome::Gone("invalid_keys"),
+        Err(_) => {
+            return Outcome::Failed {
+                code: "encrypt_error".to_owned(),
+                retry_after_secs: None,
+            };
+        }
     };
     let (Ok(authorization), Some(client)) =
         (vapid_header(key, &subscription.endpoint, subject), client())
     else {
-        return Outcome::Failed;
+        return Outcome::Failed {
+            code: "client_error".to_owned(),
+            retry_after_secs: None,
+        };
     };
     let response = client
         .post(&subscription.endpoint)
-        .header("TTL", TTL_SECONDS)
-        .header("Urgency", "normal")
-        .header("Topic", TOPIC)
+        .header("TTL", delivery.ttl)
+        .header("Urgency", delivery.urgency)
+        .header("Topic", &delivery.topic)
         .header("Content-Encoding", "aes128gcm")
         .header("Content-Type", "application/octet-stream")
         .header("Authorization", authorization)
         .body(body)
         .send()
         .await;
-    match response.map(|response| response.status().as_u16()) {
-        Ok(200..=299) => Outcome::Sent,
-        Ok(404 | 410) => Outcome::Gone,
-        _ => Outcome::Failed,
+    match response {
+        Ok(response) => {
+            let status = response.status().as_u16();
+            let retry_after_secs = response
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<u64>().ok());
+            match status {
+                200..=299 => Outcome::Sent,
+                404 => Outcome::Gone("http_404"),
+                410 => Outcome::Gone("http_410"),
+                401 => Outcome::Gone("http_401"),
+                403 => Outcome::Gone("http_403"),
+                400 | 413 => Outcome::RejectedPayload(status),
+                other => Outcome::Failed {
+                    code: format!("http_{other}"),
+                    retry_after_secs,
+                },
+            }
+        }
+        Err(_) => Outcome::Failed {
+            code: "transport".to_owned(),
+            retry_after_secs: None,
+        },
     }
 }
 
-/// Drops every push subscription of a user: account disable and deletion, next to the
-/// session and API token revocation, in the caller's transaction.
+/// Drops every push subscription and device-scoped bearer token of a user: account disable,
+/// password reset, and deletion, next to session and API token revocation, in the caller's transaction.
 pub(in crate::dashboard) async fn revoke_all(db: &impl ConnectionTrait, user: Uuid) -> Result<()> {
     app_device::Entity::update_many()
         .col_expr(
             app_device::Column::PushSubscription,
             Expr::value(Option::<Vec<u8>>::None),
+        )
+        .col_expr(
+            app_device::Column::TokenHash,
+            Expr::value(Option::<Vec<u8>>::None),
+        )
+        .col_expr(
+            app_device::Column::PushError,
+            Expr::value(Option::<String>::None),
         )
         .filter(app_device::Column::UserId.eq(user))
         .exec(db)
@@ -384,9 +668,23 @@ impl Notifications {
             .ok_or(Error::Unavailable("push is not configured"))
     }
 
-    /// The actor's own registered installation.
-    async fn own_device(&self, actor: &Identity, device: Uuid) -> Result<app_device::Model> {
-        let fresh = self.app_ready(actor).await?;
+    /// Re-authenticates a session or device token for a device-scoped route, enforcing that
+    /// a `DeviceToken` may only act on its own `device` id (`403` otherwise) and rejecting API tokens.
+    pub(super) async fn own_device_scoped(
+        &self,
+        actor: &Identity,
+        device: Uuid,
+    ) -> Result<app_device::Model> {
+        let fresh = match actor.credential {
+            Credential::ApiToken { .. } => return Err(Error::Forbidden),
+            Credential::DeviceToken { device_id } if device_id != device => {
+                return Err(Error::Forbidden);
+            }
+            Credential::Session { .. } | Credential::DeviceToken { .. } => {
+                reauthenticate(&self.db, actor).await?
+            }
+        };
+        require_ready(&fresh.user)?;
         app_device::Entity::find_by_id(device)
             .filter(app_device::Column::UserId.eq(fresh.user.id))
             .one(&self.db)
@@ -397,8 +695,39 @@ impl Notifications {
     async fn store_push(&self, device: &app_device::Model, sealed: Option<Vec<u8>>) -> Result<()> {
         app_device::Entity::update_many()
             .col_expr(app_device::Column::PushSubscription, Expr::value(sealed))
+            .col_expr(
+                app_device::Column::PushError,
+                Expr::value(Option::<String>::None),
+            )
+            .col_expr(app_device::Column::LastSeenAt, Expr::value(Utc::now()))
             .filter(app_device::Column::Id.eq(device.id))
             .filter(app_device::Column::UserId.eq(device.user_id))
+            .exec(&self.db)
+            .await?;
+        self.push_backoff.record_success(device.id);
+        Ok(())
+    }
+
+    async fn record_push_ok(&self, device_id: Uuid) -> Result<()> {
+        app_device::Entity::update_many()
+            .col_expr(app_device::Column::PushOkAt, Expr::value(Some(Utc::now())))
+            .col_expr(
+                app_device::Column::PushError,
+                Expr::value(Option::<String>::None),
+            )
+            .filter(app_device::Column::Id.eq(device_id))
+            .exec(&self.db)
+            .await?;
+        Ok(())
+    }
+
+    async fn record_push_error(&self, device_id: Uuid, code: &str) -> Result<()> {
+        app_device::Entity::update_many()
+            .col_expr(
+                app_device::Column::PushError,
+                Expr::value(Some(code.to_owned())),
+            )
+            .filter(app_device::Column::Id.eq(device_id))
             .exec(&self.db)
             .await?;
         Ok(())
@@ -406,7 +735,7 @@ impl Notifications {
 
     /// Clears a subscription the push server reported as gone, unless the app replaced it
     /// while the request was in flight.
-    async fn drop_gone_push(&self, device: &app_device::Model) -> Result<()> {
+    async fn drop_gone_push(&self, device: &app_device::Model, reason: &str) -> Result<()> {
         let Some(sent) = device.push_subscription.clone() else {
             return Ok(());
         };
@@ -415,11 +744,51 @@ impl Notifications {
                 app_device::Column::PushSubscription,
                 Expr::value(Option::<Vec<u8>>::None),
             )
+            .col_expr(
+                app_device::Column::PushError,
+                Expr::value(Some(reason.to_owned())),
+            )
             .filter(app_device::Column::Id.eq(device.id))
             .filter(app_device::Column::PushSubscription.eq(sent))
             .exec(&self.db)
             .await?;
         Ok(())
+    }
+
+    async fn apply_outcome(&self, device: &app_device::Model, outcome: &Outcome) {
+        self.push_stats.record(outcome);
+        match outcome {
+            Outcome::Sent => {
+                self.push_backoff.record_success(device.id);
+                if self.record_push_ok(device.id).await.is_err() {
+                    tracing::warn!("app push ok timestamp update failed");
+                }
+            }
+            Outcome::Gone(reason) => {
+                self.push_backoff.record_success(device.id);
+                if self.drop_gone_push(device, reason).await.is_err() {
+                    tracing::warn!("app push cleanup failed");
+                }
+            }
+            Outcome::RejectedPayload(status) => {
+                let code = format!("http_{status}");
+                tracing::warn!(status, "app push payload rejected; keeping subscription");
+                if self.record_push_error(device.id, &code).await.is_err() {
+                    tracing::warn!("app push error update failed");
+                }
+            }
+            Outcome::Failed {
+                code,
+                retry_after_secs,
+            } => {
+                self.push_backoff
+                    .record_failure(device.id, Instant::now(), *retry_after_secs);
+                tracing::warn!(error = code.as_str(), "app push delivery failed");
+                if self.record_push_error(device.id, code).await.is_err() {
+                    tracing::warn!("app push error update failed");
+                }
+            }
+        }
     }
 
     pub(in crate::dashboard) async fn app_push_view(
@@ -428,10 +797,12 @@ impl Notifications {
         device: Uuid,
     ) -> Result<PushView> {
         let key = self.push_key()?;
-        let device = self.own_device(actor, device).await?;
+        let device = self.own_device_scoped(actor, device).await?;
         Ok(PushView {
             vapid_public_key: public_key(key)?,
             registered: device.push_subscription.is_some(),
+            push_ok_at: device.push_ok_at,
+            push_error: device.push_error,
         })
     }
 
@@ -443,7 +814,7 @@ impl Notifications {
         input: PushInput,
     ) -> Result<()> {
         let key = self.push_key()?;
-        let device = self.own_device(actor, device).await?;
+        let device = self.own_device_scoped(actor, device).await?;
         let input = input.validated()?;
         let text = serde_json::to_string(&input).map_err(|_| Error::Internal)?;
         let sealed = secret::seal(key, Purpose::AppPush, device.id, &text)?;
@@ -455,13 +826,91 @@ impl Notifications {
         actor: &Identity,
         device: Uuid,
     ) -> Result<()> {
-        let device = self.own_device(actor, device).await?;
+        let device = self.own_device_scoped(actor, device).await?;
         self.store_push(&device, None).await
     }
 
-    /// Wakes every installation of `user` that has a push subscription. Best effort: the
-    /// notice is already in the inbox, so failures only leave it to the app's poll.
-    pub(super) async fn push_to_app(&self, user: Uuid) {
+    /// Synchronous end-to-end live test push for one installation (session-only).
+    pub(in crate::dashboard) async fn test_app_device(
+        &self,
+        actor: &Identity,
+        device_id: Uuid,
+    ) -> Result<TestPushView> {
+        let fresh = self.app_ready(actor).await?;
+        let device = app_device::Entity::find_by_id(device_id)
+            .filter(app_device::Column::UserId.eq(fresh.user.id))
+            .one(&self.db)
+            .await?
+            .ok_or(Error::NotFound)?;
+        let (channel, _) = self.personal_channel(fresh.user.id).await?;
+        let notice = super::Notice::new("test", format!("test:{}", device.id));
+        let entry = self
+            .insert_app_notification(fresh.user.id, &notice, &channel.language)
+            .await?;
+        let Some(key) = self.key.clone() else {
+            return Ok(TestPushView {
+                delivered_to_fcm: false,
+                push_state: "none",
+                error: Some("unconfigured".to_owned()),
+            });
+        };
+        let Some(blob) = device.push_subscription.as_deref() else {
+            return Ok(TestPushView {
+                delivered_to_fcm: false,
+                push_state: "none",
+                error: Some("no_subscription".to_owned()),
+            });
+        };
+        let delivery = PushDelivery::for_notice(&entry);
+        let subscription = secret::open(&key, Purpose::AppPush, device.id, blob)
+            .ok()
+            .and_then(|text| serde_json::from_str::<PushInput>(&text).ok());
+        let subject = self
+            .origin
+            .starts_with("https://")
+            .then(|| self.origin.clone());
+        let outcome = match &subscription {
+            Some(subscription) => send_one(&key, subject.as_deref(), subscription, &delivery).await,
+            None => Outcome::Gone("unreadable_subscription"),
+        };
+        self.apply_outcome(&device, &outcome).await;
+        Ok(match outcome {
+            Outcome::Sent => TestPushView {
+                delivered_to_fcm: true,
+                push_state: "ok",
+                error: None,
+            },
+            Outcome::Gone(code) => TestPushView {
+                delivered_to_fcm: false,
+                push_state: "gone",
+                error: Some(code.to_owned()),
+            },
+            Outcome::RejectedPayload(status) => TestPushView {
+                delivered_to_fcm: false,
+                push_state: "failing",
+                error: Some(format!("http_{status}")),
+            },
+            Outcome::Failed { code, .. } => TestPushView {
+                delivered_to_fcm: false,
+                push_state: "failing",
+                error: Some(code),
+            },
+        })
+    }
+
+    /// Sends one direct encrypted notice to every subscribed installation of `user`.
+    pub(super) async fn push_notice_to_app(&self, user: Uuid, entry: &app_notification::Model) {
+        let delivery = Arc::new(PushDelivery::for_notice(entry));
+        self.push_delivery_to_app(user, delivery).await;
+    }
+
+    /// Sends a silent `dismiss: true` WebPush to remove a resolved notice from Android shades.
+    pub(super) async fn dismiss_on_app(&self, user: Uuid, subject: &str) {
+        let delivery = Arc::new(PushDelivery::for_dismiss(subject));
+        self.push_delivery_to_app(user, delivery).await;
+    }
+
+    async fn push_delivery_to_app(&self, user: Uuid, delivery: Arc<PushDelivery>) {
         let Some(key) = self.key.clone() else {
             return;
         };
@@ -481,19 +930,29 @@ impl Notifications {
             .origin
             .starts_with("https://")
             .then(|| self.origin.clone());
+        let now = Instant::now();
         let mut sends = tokio::task::JoinSet::new();
         for device in devices {
+            if self
+                .push_backoff
+                .should_skip(device.id, now, delivery.is_new_notice, delivery.force)
+            {
+                continue;
+            }
             let subscription = device
                 .push_subscription
                 .as_deref()
                 .and_then(|blob| secret::open(&key, Purpose::AppPush, device.id, blob).ok())
                 .and_then(|text| serde_json::from_str::<PushInput>(&text).ok());
-            let (key, subject) = (Arc::clone(&key), subject.clone());
+            let (key, subject, delivery) =
+                (Arc::clone(&key), subject.clone(), Arc::clone(&delivery));
             sends.spawn(async move {
                 let outcome = match &subscription {
-                    Some(subscription) => send_one(&key, subject.as_deref(), subscription).await,
+                    Some(subscription) => {
+                        send_one(&key, subject.as_deref(), subscription, &delivery).await
+                    }
                     // Unreadable after a key change: the app registers again on its next start.
-                    None => Outcome::Gone,
+                    None => Outcome::Gone("unreadable_subscription"),
                 };
                 (device, outcome)
             });
@@ -502,16 +961,7 @@ impl Notifications {
             let Ok((device, outcome)) = joined else {
                 continue;
             };
-            self.push_stats.record(outcome);
-            match outcome {
-                Outcome::Sent => {}
-                Outcome::Gone => {
-                    if self.drop_gone_push(&device).await.is_err() {
-                        tracing::warn!("app push cleanup failed");
-                    }
-                }
-                Outcome::Failed => tracing::warn!("app push delivery failed"),
-            }
+            self.apply_outcome(&device, &outcome).await;
         }
     }
 

@@ -90,7 +90,8 @@ if ! grep -q 'org.unifiedpush.android.distributor.REGISTER' "$manifest"; then
   mv "$manifest.tmp" "$manifest"
 fi
 grep -q 'org.unifiedpush.android.distributor.REGISTER' "$manifest"
-grep -q AhdPushReceiver "$manifest"
+grep -q AhdPushService "$manifest"
+grep -q AhdSyncJob "$manifest"
 grep -q AhdBootReceiver "$manifest"
 grep -q AhdInboxJob "$manifest"
 grep -q GenshinWidget "$manifest"
@@ -136,6 +137,15 @@ if ! grep -qF '// AHD: JVM unit tests' "$gradle"; then
     'dependencies {' \
     '    testImplementation("junit:junit:4.13.2")' \
     '    testImplementation("org.json:json:20240303")' \
+    '}' >> "$gradle"
+fi
+if ! grep -qF '// AHD: UnifiedPush' "$gradle"; then
+  printf '\n%s\n' \
+    '// AHD: UnifiedPush connector with the embedded FCM distributor.' \
+    '// 3.0.0 of both keeps kotlin-stdlib 2.0.x, which the Kotlin 2.0 plugin of dx compiles against.' \
+    'dependencies {' \
+    '    implementation("org.unifiedpush.android:connector:3.0.0")' \
+    '    implementation("org.unifiedpush.android:embedded-fcm-distributor:3.0.0")' \
     '}' >> "$gradle"
 fi
 version=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)"[[:space:]]*$/\1/p' "$gradle")

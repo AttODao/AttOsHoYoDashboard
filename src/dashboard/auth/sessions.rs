@@ -4,6 +4,7 @@
 mod tests;
 use super::{
     api_tokens::{ApiTokens, Scope},
+    device_tokens::DeviceTokens,
     password,
 };
 use crate::dashboard::{
@@ -21,6 +22,7 @@ use uuid::Uuid;
 pub(in crate::dashboard) enum Credential {
     Session { expires_at: DateTime<Utc> },
     ApiToken { id: Uuid, scope: Scope },
+    DeviceToken { device_id: Uuid },
 }
 
 pub(in crate::dashboard) struct Identity {
@@ -30,16 +32,16 @@ pub(in crate::dashboard) struct Identity {
 }
 
 impl Identity {
-    /// The session deadline; API tokens have none and cannot use session-only operations.
+    /// The session deadline; API and device tokens have none and cannot use session-only operations.
     pub(in crate::dashboard) fn session_expires_at(&self) -> Result<DateTime<Utc>> {
         match self.credential {
             Credential::Session { expires_at } => Ok(expires_at),
-            Credential::ApiToken { .. } => Err(Error::Forbidden),
+            Credential::ApiToken { .. } | Credential::DeviceToken { .. } => Err(Error::Forbidden),
         }
     }
 }
 
-/// Fresh re-authentication for the operations an API token may also reach; session-only
+/// Fresh re-authentication for the operations an API or device token may also reach; session-only
 /// operations keep calling `Sessions::authenticate`, which never accepts a token hash.
 pub(in crate::dashboard) async fn reauthenticate(
     db: &impl ConnectionTrait,
@@ -48,6 +50,15 @@ pub(in crate::dashboard) async fn reauthenticate(
     let fresh = match actor.credential {
         Credential::Session { .. } => Sessions::authenticate(db, &actor.token_hash).await?,
         Credential::ApiToken { .. } => ApiTokens::authenticate(db, &actor.token_hash).await?,
+        Credential::DeviceToken { device_id } => {
+            let fresh = DeviceTokens::authenticate(db, &actor.token_hash).await?;
+            match fresh.credential {
+                Credential::DeviceToken {
+                    device_id: fresh_device,
+                } if fresh_device == device_id => fresh,
+                _ => return Err(Error::Unauthorized),
+            }
+        }
     };
     if fresh.user.id != actor.user.id {
         return Err(Error::Unauthorized);

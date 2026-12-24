@@ -196,6 +196,7 @@ async fn self_request_disables_revokes_and_finishes_later() {
         created_at: Set(Utc::now()),
         last_seen_at: Set(Utc::now()),
         push_subscription: Set(Some(vec![7; 40])),
+        ..Default::default()
     }
     .insert(&test.db)
     .await

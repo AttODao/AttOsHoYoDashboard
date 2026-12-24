@@ -96,7 +96,7 @@ fn valid_name(name: &str) -> Result<String> {
 fn require_session(actor: &Identity) -> Result<()> {
     match actor.credential {
         Credential::Session { .. } => Ok(()),
-        Credential::ApiToken { .. } => Err(Error::Forbidden),
+        Credential::ApiToken { .. } | Credential::DeviceToken { .. } => Err(Error::Forbidden),
     }
 }
 

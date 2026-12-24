@@ -1,10 +1,10 @@
-//! This device's notification switch, permission, server registration and UnifiedPush
-//! ("receive instantly") switch. Which notices it shows is chosen per notice next to the
-//! Webhook (`notifications::EventMatrix`).
+//! This device's notification switch, permission, server registration, UnifiedPush
+//! ("receive instantly") switch, and concise Push Health diagnostics card.
 use super::icons::{Status, StatusMark};
 use crate::app::{
     actions::{handle_api_error_for, spawn_action},
     device_notifications::{Server, use_device_context},
+    display::relative_age,
     preferences::use_preferences,
     state::{AppState, generation_matches, set_status},
 };
@@ -12,11 +12,13 @@ use crate::{
     components::{Button, ButtonVariant},
     mobile::{
         notify,
+        push::{PushDiagnostics, TestPushResult},
         reminders::{Outgoing, TEST_NOTIFICATION_ID},
     },
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
+
 #[component]
 pub(super) fn DeviceNotificationsCard(state: Signal<AppState>) -> Element {
     let ui = use_preferences();
@@ -24,6 +26,7 @@ pub(super) fn DeviceNotificationsCard(state: Signal<AppState>) -> Element {
     let enabled = device.settings.read().enabled;
     let server = (device.server)();
     let push = (device.push)();
+    let diag = (device.diagnostics)();
     let push_line = push.line();
     rsx! {
         section { class: "panel page-stack",
@@ -37,7 +40,7 @@ pub(super) fn DeviceNotificationsCard(state: Signal<AppState>) -> Element {
                 } }
                 span { {ui.text("notifications.device_enabled")} }
             }
-            if enabled && ! (device.granted)() {
+            if enabled && !(device.granted)() {
                 p { class: "warning", role: "status", {ui.text("notifications.device_permission_denied")} }
                 div { class: "button-row",
                     Button { r#type: "button", onclick: move |_| notify::request_permission(), {ui.text("notifications.device_request_permission")} }
@@ -92,6 +95,141 @@ pub(super) fn DeviceNotificationsCard(state: Signal<AppState>) -> Element {
                         }
                     });
                 }, {ui.text("notifications.device_server_test")} }
+            }
+        }
+        if enabled {
+            PushHealthCard { state, server, diag }
+        }
+    }
+}
+
+/// Concise closed-app Push Health card: 5 status rows and 4 direct actions, zero prose.
+#[component]
+fn PushHealthCard(state: Signal<AppState>, server: Server, diag: PushDiagnostics) -> Element {
+    let ui = use_preferences();
+    let device = use_device_context();
+    let (push_mark, push_text) = match diag.push_status.as_str() {
+        "active" => {
+            let app = diag.distributor.clone().unwrap_or_default();
+            (
+                Status::Done,
+                ui.format("notifications.push_health_registered", &[("app", &app)]),
+            )
+        }
+        "registering" => (
+            Status::Loading,
+            ui.text("notifications.push_health_registering").to_owned(),
+        ),
+        "off" => (
+            Status::Off,
+            ui.text("notifications.push_health_off").to_owned(),
+        ),
+        _ => (
+            Status::Warn,
+            ui.text("notifications.push_health_unregistered").to_owned(),
+        ),
+    };
+    let last_push = if diag.last_push_at_ms > 0 {
+        let age_secs = ((crate::platform::now_ms() as i64) - diag.last_push_at_ms).max(0) / 1000;
+        relative_age(age_secs, ui)
+    } else {
+        ui.text("notifications.push_health_never").to_owned()
+    };
+    let can_test = server == Server::Active && device.device_id().is_some();
+    rsx! {
+        section { id: "push-health-card", class: "panel page-stack",
+            h3 { {ui.text("notifications.push_health_title")} }
+            dl { class: "metric-list",
+                dt { {ui.text("notifications.push_health_registration")} }
+                dd { StatusMark { status: push_mark, text: push_text } }
+                dt { {ui.text("notifications.push_health_token")} }
+                dd {
+                    StatusMark {
+                        status: if diag.has_device_token { Status::Done } else { Status::Warn },
+                        text: ui.text(if diag.has_device_token {
+                            "notifications.push_health_issued"
+                        } else {
+                            "notifications.push_health_missing"
+                        }).to_owned(),
+                    }
+                }
+                dt { {ui.text("notifications.push_health_permission")} }
+                dd {
+                    StatusMark {
+                        status: if diag.permission_granted { Status::Done } else { Status::Warn },
+                        text: ui.text(if diag.permission_granted {
+                            "notifications.push_health_allowed"
+                        } else {
+                            "notifications.push_health_denied"
+                        }).to_owned(),
+                    }
+                }
+                dt { {ui.text("notifications.push_health_battery")} }
+                dd {
+                    StatusMark {
+                        status: if diag.battery_unrestricted { Status::Done } else { Status::Warn },
+                        text: ui.text(if diag.battery_unrestricted {
+                            "notifications.push_health_unrestricted"
+                        } else {
+                            "notifications.push_health_optimized"
+                        }).to_owned(),
+                    }
+                }
+                dt { {ui.text("notifications.push_health_last_received")} }
+                dd { {last_push} }
+            }
+            div { class: "button-row push-health-actions",
+                Button {
+                    id: "push-health-test",
+                    r#type: "button",
+                    disabled: !can_test,
+                    onclick: move |_| {
+                        let Some(device_id) = device.device_id() else {
+                            set_status(state, "notifications.device_server_test_unregistered", "error");
+                            return;
+                        };
+                        spawn_action(state, move |generation| async move {
+                            let path = format!("/me/notifications/app-devices/{device_id}/test");
+                            match crate::api::json::<TestPushResult>("POST", &path, Some(json!({}))).await {
+                                Ok(result) if generation_matches(state, generation) => {
+                                    let (key, level) = result.status_message();
+                                    set_status(state, key, level);
+                                    device.refresh_diagnostics();
+                                }
+                                Ok(_) => {}
+                                Err(error) => handle_api_error_for(state, generation, error),
+                            }
+                        });
+                    },
+                    {ui.text("notifications.push_health_test_action")}
+                }
+                Button {
+                    id: "push-health-reregister",
+                    r#type: "button",
+                    variant: ButtonVariant::Secondary,
+                    disabled: server != Server::Active,
+                    onclick: move |_| {
+                        device.reregister_push();
+                        set_status(state, "notifications.push_health_reregistered", "success");
+                    },
+                    {ui.text("notifications.push_health_reregister_action")}
+                }
+                if !diag.battery_unrestricted {
+                    Button {
+                        id: "push-health-battery",
+                        r#type: "button",
+                        variant: ButtonVariant::Secondary,
+                        onclick: move |_| notify::request_battery_unrestricted(),
+                        {ui.text("notifications.push_health_battery_action")}
+                    }
+                }
+                Button {
+                    id: "push-health-os-settings",
+                    r#type: "button",
+                    variant: ButtonVariant::Secondary,
+                    onclick: move |_| notify::open_settings(),
+                    {ui.text("notifications.push_health_os_settings_action")}
+                }
             }
         }
     }

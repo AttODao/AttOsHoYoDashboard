@@ -528,6 +528,7 @@ async fn queued_codes_are_not_announced_again_to_notify_uids() {
         created_at: Set(now),
         last_seen_at: Set(now),
         push_subscription: Set(None),
+        ..Default::default()
     }
     .insert(db)
     .await

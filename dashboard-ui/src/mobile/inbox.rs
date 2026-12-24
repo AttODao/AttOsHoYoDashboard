@@ -24,6 +24,8 @@ pub(crate) struct Config {
     pub(crate) owner: String,
     pub(crate) cursor: i64,
     pub(crate) agent: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) device_token: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

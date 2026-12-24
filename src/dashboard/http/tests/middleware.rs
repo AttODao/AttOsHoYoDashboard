@@ -311,6 +311,7 @@ async fn metrics_require_the_configured_bearer_token() {
             created_at: Set(Utc::now()),
             last_seen_at: Set(Utc::now()),
             push_subscription: Set(push_subscription),
+            ..Default::default()
         }
         .insert(&owner)
         .await

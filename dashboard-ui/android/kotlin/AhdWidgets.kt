@@ -78,8 +78,8 @@ object AhdWidgets {
             val account = record.getString("account")
             var connection: HttpURLConnection? = null
             val fetched = guarded(false) {
-                val cookie = AhdSessionStore.cookieHeader(context)
-                if (cookie == null) {
+                val auth = AhdInbox.authHeader(context)
+                if (auth == null) {
                     signOut(context)
                     return@guarded false
                 }
@@ -89,8 +89,8 @@ object AhdWidgets {
                 request.connectTimeout = 15000
                 request.readTimeout = 15000
                 request.setRequestProperty("Accept", "application/json")
-                request.setRequestProperty("Origin", origin)
-                request.setRequestProperty("Cookie", cookie)
+                if (auth.first == "Cookie") request.setRequestProperty("Origin", origin)
+                request.setRequestProperty(auth.first, auth.second)
                 request.setRequestProperty("User-Agent", preferences.getString("agent", ""))
                 when (request.responseCode) {
                     200 -> {
@@ -99,7 +99,12 @@ object AhdWidgets {
                             preferences.edit().putString(key, storedRecord("ready", account, status, false)).commit()
                         } else false
                     }
-                    401 -> { signOut(context); false }
+                    401 -> {
+                        // Only sign widgets out when session-cookie auth fails; a revoked device
+                        // token leaves the UI to re-mint on next foreground visit.
+                        if (auth.first == "Cookie") signOut(context)
+                        false
+                    }
                     else -> false
                 }
             }
@@ -136,7 +141,14 @@ object AhdWidgets {
 
 class AhdWidgetJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
-        Thread { jobFinished(params, !AhdWidgets.refresh(applicationContext)) }.start()
+        Thread {
+            AhdBgGuard.enter()
+            try {
+                jobFinished(params, !AhdWidgets.refresh(applicationContext))
+            } finally {
+                AhdBgGuard.leave()
+            }
+        }.start()
         return true
     }
     override fun onStopJob(params: JobParameters): Boolean = true

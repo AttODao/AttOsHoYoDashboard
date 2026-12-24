@@ -336,6 +336,7 @@ async fn disable_enable_keeps_password_and_passkeys_but_never_revives_old_sessio
         created_at: Set(Utc::now()),
         last_seen_at: Set(Utc::now()),
         push_subscription: Set(Some(vec![7; 40])),
+        ..Default::default()
     }
     .insert(&test.db)
     .await

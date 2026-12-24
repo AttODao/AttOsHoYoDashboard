@@ -201,6 +201,8 @@ pub(in crate::dashboard) struct Notifications {
     pub(super) origin: String,
     /// App push outcomes since start, for `/metrics`.
     pub(super) push_stats: push::Stats,
+    /// Per-device transient push backoff, bypassed when fresh notices arrive.
+    pub(super) push_backoff: push::BackoffTracker,
 }
 
 fn merged(stored: &Value, known: &[(&str, bool)]) -> BTreeMap<String, bool> {
@@ -305,6 +307,7 @@ impl Notifications {
             key,
             origin: origin.to_owned(),
             push_stats: push::Stats::default(),
+            push_backoff: push::BackoffTracker::default(),
         }
     }
 

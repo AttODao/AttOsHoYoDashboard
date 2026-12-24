@@ -517,11 +517,14 @@ impl<G: crate::dashboard::hoyolab::gateway::Gateway> Notifier<G> {
     }
 
     async fn clear(&self, user: Uuid, key: &str) -> Result<()> {
-        notification_log::Entity::delete_many()
+        let deleted = notification_log::Entity::delete_many()
             .filter(notification_log::Column::Scope.eq(user))
             .filter(notification_log::Column::EventKey.eq(key))
             .exec(&self.notifications.db)
             .await?;
+        if deleted.rows_affected > 0 {
+            self.notifications.dismiss_on_app(user, key).await;
+        }
         Ok(())
     }
 

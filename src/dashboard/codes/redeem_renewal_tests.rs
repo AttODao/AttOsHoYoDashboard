@@ -38,6 +38,7 @@ async fn fixture_with(codes: &[&str], tuning: RedeemTuning) -> Fixture {
         created_at: Set(Utc::now()),
         last_seen_at: Set(Utc::now()),
         push_subscription: Set(None),
+        ..Default::default()
     }
     .insert(&db.db)
     .await

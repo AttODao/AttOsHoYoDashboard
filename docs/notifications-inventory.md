@@ -68,11 +68,12 @@ web版が出しているすべての通知について、発生条件・内容�
 - マイグレーション `m20261028_000011_app_notification_events` は `notification_settings.app_events`（jsonb、既定 `{}`）を追加し、既存の行には `events` をコピーします（それまでアプリはWebhookの選択に従っていたため、受け取る通知は変わりません）。downで列を削除します。
 - アプリは `GET /api/v1/me/notifications/app-devices/{id}/inbox?after={位置}` で新しい通知を読みます（1回50件まで）。読むたびに端末の最終確認時刻を更新します。`cookie_invalid` と `code_action_required` の項目には、読んだ時点の連携を直す手段 `remedy`（`hoyoverse_login`：保存した `stoken` もHoYoverseに拒まれた、`cookie`：Cookieが使えない、直っていれば `null`）が付きます。画面は文面を解析せず、この値でボタン（HoYoverseに再ログイン）を選びます。
 - 受信箱の通知は3日、30日間読みに来ない端末は削除します（毎時の保守処理）。通知をOFFにすると `DELETE /api/v1/me/notifications/app-devices/{id}` で登録を消します。
-- FCMは使いません。サーバーに外部サービスの資格情報を置かずに済み、Googleのサービスがない端末でも動きます。ポーリングだけでは届くまでに最大15分程度（Dozeでさらに遅れることがある）かかるため、UnifiedPushによる起床（`src/dashboard/notifications/push.rs`）を選べます：
-  - アプリは配信アプリ（ntfyなど）から受け取ったエンドポイントと、自分で作ったWeb Pushの鍵（P-256の公開鍵 `p256dh` と16バイトの `auth`）を `PUT /api/v1/me/notifications/app-devices/{id}/push` で送ります。サーバーのVAPID公開鍵は `GET …/push` で受け取ります（`HOYOLAB_COOKIE_KEY` から導出。鍵がないサーバーでは503）。`DELETE …/push` で消します。
-  - エンドポイントはユーザーが渡すURLなので、Webhook URLと同じ規則で検査します（HTTPS、公開のDNS名、認証情報・IPアドレス・ローカル名は不可、1000バイトまで）。鍵と一緒に封をして（`app_devices.push_subscription`、Webhook URLと同じAES-256-GCM、目的別の鍵、端末IDに結び付け）保存します。
-  - 受信箱に通知を入れた直後に、その端末へ暗号化した起床用のメッセージ（RFC 8291 aes128gcm、RFC 8292 VAPID、本文は `{"type":"inbox"}` だけ）を送ります。通知の内容や秘密は含みません。リダイレクトは追わず、10秒で打ち切り、同じユーザーの端末へは並行に送ります。
-  - プッシュサーバーが404/410を返したとき、保存した購読を開けないとき（`rekey` の後など）は購読を消します。端末の登録解除、ユーザーの無効化・削除の要求でも消します。それ以外の失敗は記録だけで、通知は受信箱に残り、アプリの次の確認で届きます。
+- アプリ終了中でも確実に通知を届けるため、UnifiedPush（公式connector 3.0.0＋組み込みFCMディストリビュータ 3.0.0。利用者が選んだ外部ディストリビュータも維持）と端末スコープBearerトークン（`ahdd_…`）を使います（`src/dashboard/notifications/push.rs`、`src/dashboard/auth/device_tokens.rs`）：
+  - `POST /api/v1/me/notifications/app-devices`（または既存端末のアップグレード用 `POST …/app-devices/{id}/token`）が32バイト乱数の `ahdd_…` を1回だけ返し、サーバーはSHA-256ハッシュのみを `app_devices.token_hash` に保存します。`Bearer ahdd_…` は自端末の `/push`・`/inbox` と読み取り専用のウィジェット状態取得にのみ許可されます。
+  - アプリはエンドポイントとWeb Push鍵（`p256dh`・`auth`）を `SharedPreferences` に `pending_endpoint` として同期保存し、即時ジョブ `AhdSyncJob` で `PUT /api/v1/me/notifications/app-devices/{id}/push` へ送信します（オフライン／VPN外では指数バックオフで再試行）。
+  - 受信箱に通知を入れた直後に、RFC 8291（aes128gcm）で暗号化した直接ペイロード（タイトル・本文・subject・チャンネル・遷移先・`dismiss` フラグ。HoYoLAB retcodeは一切含まない）を `Urgency: high`、`TTL`（通常 `86400`／消去・テスト `3600`）、`Topic`（subjectのSHA-256 base64url 32文字）で送信します。`Outcome::Clear` で条件が解消したときは無音の `dismiss: true` を送り、Androidの通知シェードから古い通知を自動消去します。
+  - `404`/`410`/`401`/`403` のみ購読を解除し、`413`/`400` では購読を維持して `push_error` に記録します。新規通知の到着時は古い失敗バックオフをバイパスします。同期テスト用の `POST /api/v1/me/notifications/app-devices/{id}/test` は `{delivered_to_fcm, push_state, error}` を返します。
+  - 端末の無効化・パスワード再発行・削除要求では、プッシュ購読と `token_hash` の両方を失効します。
   - `/metrics` の `ahd_app_devices{delivery="push|poll"}` と `ahd_app_push_requests_total{outcome="sent|gone|failed"}` で状態を見られます。
 
 ### アプリ側

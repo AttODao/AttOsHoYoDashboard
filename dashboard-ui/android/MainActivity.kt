@@ -21,6 +21,9 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
@@ -29,6 +32,7 @@ import android.util.Log
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.lifecycle.Lifecycle
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 import java.io.File
 import java.net.HttpURLConnection
@@ -59,11 +63,13 @@ class MainActivity : WryActivity() {
     override val handleBackNavigation: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AhdBgGuard.cancelPendingKill()
         if (savedInstanceState == null) {
             AhdNotifications.rememberOpenTarget(intent)
             AhdBrowserLogin.remember(intent)
         }
         super.onCreate(savedInstanceState)
+        AhdNotifications.ensureChannels(this)
         AhdUpdater.clearInstalledNotice(this)
         // The page (mobile/back.rs) closes its topmost dialog, keeps one that must stay, or
         // calls AhdBack.navigate. Before it has installed its handler, navigate directly.
@@ -99,10 +105,11 @@ class MainActivity : WryActivity() {
         if (AhdNotifications.rememberOpenTarget(intent)) notifyPage("open")
         if (AhdBrowserLogin.remember(intent)) notifyBrowserLogin()
     }
-    // Back from the "install unknown apps" settings (or a permission dialog): the update dialog re-checks.
+    // Back from settings (unknown apps, notifications, battery optimization) or a permission dialog.
     override fun onResume() {
         super.onResume()
         AhdUpdater.listener?.invoke()
+        notifyPage("resume")
     }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -127,9 +134,9 @@ class MainActivity : WryActivity() {
     }
 
     override fun onDestroy() {
-        // SIGKILL instead of tao's exit(): Android starts a fresh process when the app is
-        // opened again.
-        android.os.Process.killProcess(android.os.Process.myPid())
+        // Defer SIGKILL until any in-flight background push, sync, inbox, or widget job finishes
+        // (max 10s), so swiping the task away does not abort closed-app push work.
+        AhdBgGuard.requestKillOrDefer()
         super.onDestroy()
     }
 
@@ -155,6 +162,49 @@ object AhdPageEvents {
     @Volatile @JvmStatic var listener: ((String) -> Unit)? = null
 }
 
+// Guards MainActivity.onDestroy()'s Process.killProcess so background JobServices and goAsync()
+// BroadcastReceivers finish cleanly (bounded to 10s) before the process terminates.
+object AhdBgGuard {
+    private const val MAX_DEFER_MS = 10_000L
+    private val active = AtomicInteger(0)
+    @Volatile private var killPending = false
+    private val handler = Handler(Looper.getMainLooper())
+    private val killTimeout = Runnable { killNow() }
+
+    @JvmStatic fun enter() {
+        active.incrementAndGet()
+    }
+
+    @JvmStatic fun leave() {
+        if (active.decrementAndGet() <= 0 && killPending) {
+            killNow()
+        }
+    }
+
+    @JvmStatic fun requestKillOrDefer() {
+        if (active.get() <= 0) {
+            killNow()
+            return
+        }
+        killPending = true
+        handler.removeCallbacks(killTimeout)
+        handler.postDelayed(killTimeout, MAX_DEFER_MS)
+        if (active.get() <= 0) {
+            killNow()
+        }
+    }
+
+    @JvmStatic fun cancelPendingKill() {
+        killPending = false
+        handler.removeCallbacks(killTimeout)
+    }
+
+    private fun killNow() {
+        handler.removeCallbacks(killTimeout)
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }
+}
+
 // Browser sign-in callback (cc.attodao.ahd://login?code=…); Rust takes it once and validates it.
 object AhdBrowserLogin {
     private var callback: String? = null
@@ -166,10 +216,13 @@ object AhdBrowserLogin {
 }
 
 object AhdNotifications {
-    const val CHANNEL_ID = "game_status"
+    const val LEGACY_CHANNEL_ID = "game_status"
+    const val CHANNEL_GAME = "ahd_ch_game"
+    const val CHANNEL_ACCOUNT = "ahd_ch_account"
     const val PERMISSION_REQUEST = 0x4148
     const val EXTRA_OPEN = "cc.attodao.ahd.OPEN"
     const val ACTION_ALARM = "cc.attodao.ahd.NOTIFY"
+    private const val SEEN_IDS_LIMIT = 100
     @Volatile private var openTarget: String? = null
     private fun prefs(context: Context) = context.getSharedPreferences("ahd_notifications", Context.MODE_PRIVATE)
     private inline fun <T> guarded(fallback: T, block: () -> T): T = try { block() } catch (error: Throwable) {
@@ -185,6 +238,25 @@ object AhdNotifications {
         (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
             context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
     }
+    @JvmStatic fun batteryUnrestricted(context: Context): Boolean = guarded(true) {
+        Build.VERSION.SDK_INT < 23 || context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+    }
+    @JvmStatic fun requestBatteryUnrestricted(activity: Activity): Boolean = guarded(false) {
+        if (Build.VERSION.SDK_INT < 23) true else {
+            activity.runOnUiThread {
+                guarded(Unit) {
+                    try {
+                        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${activity.packageName}"))
+                        activity.startActivity(intent)
+                    } catch (error: Throwable) {
+                        val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        activity.startActivity(fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                }
+            }
+            true
+        }
+    }
     @JvmStatic fun requestPermission(activity: Activity): Unit = guarded(Unit) {
         activity.runOnUiThread {
             guarded(Unit) {
@@ -193,7 +265,7 @@ object AhdNotifications {
             }
         }
     }
-    @JvmStatic fun openSettings(activity: Activity): Unit = guarded(Unit) {
+    @JvmStatic fun openSettings(activity: Activity): Boolean = guarded(false) {
         activity.runOnUiThread {
             guarded(Unit) {
                 val intent = if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
@@ -201,10 +273,29 @@ object AhdNotifications {
                 activity.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
         }
+        true
     }
-    private fun ensureChannel(context: Context, name: String) {
-        if (Build.VERSION.SDK_INT >= 26) context.getSystemService(NotificationManager::class.java)
-            .createNotificationChannel(NotificationChannel(CHANNEL_ID, name, NotificationManager.IMPORTANCE_DEFAULT))
+    @JvmStatic fun channelForKind(kind: String): String = when (kind) {
+        "resource_near_cap", "resource_full", "expeditions_done", "transformer_ready",
+        "daily_unfinished", "weekly_unfinished", "realm_currency_full" -> CHANNEL_GAME
+        else -> CHANNEL_ACCOUNT
+    }
+    private fun isJapanese(context: Context): Boolean {
+        val locale = if (Build.VERSION.SDK_INT >= 24) context.resources.configuration.locales.get(0)
+            else @Suppress("DEPRECATION") context.resources.configuration.locale
+        return locale?.language.equals("ja", ignoreCase = true)
+    }
+    @JvmStatic fun ensureChannels(context: Context): Unit = guarded(Unit) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            val ja = isJapanese(context)
+            val gameName = if (ja) "\u30b2\u30fc\u30e0\u8cc7\u6e90\u30fb\u671f\u9650" else "Game resources & timers"
+            val accountName = if (ja) "\u30a2\u30ab\u30a6\u30f3\u30c8\u30fb\u66f4\u65b0" else "Account & updates"
+            manager.createNotificationChannel(NotificationChannel(CHANNEL_GAME, gameName, NotificationManager.IMPORTANCE_HIGH))
+            manager.createNotificationChannel(NotificationChannel(CHANNEL_ACCOUNT, accountName, NotificationManager.IMPORTANCE_HIGH))
+            // Clean up the single legacy channel so OS notification settings stay uncluttered.
+            manager.deleteNotificationChannel(LEGACY_CHANNEL_ID)
+        }
     }
     private fun alarmIntent(context: Context, entry: JSONObject, cancel: Boolean = false): PendingIntent? {
         val intent = Intent(context, AhdAlarmReceiver::class.java).setAction(ACTION_ALARM)
@@ -224,7 +315,7 @@ object AhdNotifications {
         for (i in 0 until old.length()) alarmIntent(context, old.getJSONObject(i), true)?.let { alarms.cancel(it); it.cancel() }
         val now = System.currentTimeMillis()
         val scheduled = JSONArray()
-        ensureChannel(context, channelName)
+        ensureChannels(context)
         for (i in 0 until entries.length()) {
             val entry = entries.getJSONObject(i)
             val at = entry.getLong("at")
@@ -246,7 +337,7 @@ object AhdNotifications {
         val remaining = JSONArray()
         for (i in 0 until entries.length()) { val entry = entries.getJSONObject(i); if (entry.getInt("id") != id) remaining.put(entry) }
         prefs(context).edit().putString("entries", remaining.toString()).apply()
-        if (!retired(tag)) postTagged(context, tag, title, body, "/dashboard", "local")
+        if (!retired(tag)) postTagged(context, tag, title, body, "/dashboard", "local", CHANNEL_GAME)
         Unit
     }
     // The resin / Trailblaze Power cap is only the server's notice (it confirms the cap with
@@ -262,12 +353,78 @@ object AhdNotifications {
     // "<game account>:<kind>"; the second one within this window is not shown again.
     private const val SAME_TAG_WINDOW_MS = 2 * 60 * 60 * 1000L
     private const val TAGGED_ID = 0x4148
+    @Synchronized @JvmStatic fun wasSeen(context: Context, id: Long): Boolean = guarded(false) {
+        if (id <= 0L) false else {
+            val seen = JSONArray(prefs(context).getString("seen_ids", "[]"))
+            (0 until seen.length()).any { seen.optLong(it, -1L) == id }
+        }
+    }
+    @Synchronized private fun markSeen(context: Context, id: Long) {
+        if (id <= 0L) return
+        val seen = JSONArray(prefs(context).getString("seen_ids", "[]"))
+        val ids = mutableListOf<Long>()
+        for (i in 0 until seen.length()) {
+            val existing = seen.optLong(i, -1L)
+            if (existing > 0L && existing != id) ids.add(existing)
+        }
+        ids.add(id)
+        val trimmed = if (ids.size > SEEN_IDS_LIMIT) ids.takeLast(SEEN_IDS_LIMIT) else ids
+        val next = JSONArray()
+        for (item in trimmed) next.put(item)
+        prefs(context).edit().putString("seen_ids", next.toString()).commit()
+    }
+    /**
+     * Handles a decrypted RFC 8291 direct push payload synchronously inside PushService.onMessage:
+     * posts a notification immediately or silently cancels a resolved one (`dismiss: true`).
+     */
+    @Synchronized @JvmStatic fun handleDirectPayload(context: Context, text: String): Boolean = guarded(false) {
+        val payload = JSONObject(text)
+        when (payload.optString("type")) {
+            "inbox" -> true
+            "notice" -> {
+                val subject = payload.optString("subject", "")
+                if (payload.optBoolean("dismiss", false)) {
+                    if (subject.isNotEmpty()) {
+                        context.getSystemService(NotificationManager::class.java).cancel(subject, TAGGED_ID)
+                        val recent = JSONObject(prefs(context).getString("recent", "{}"))
+                        if (recent.has(subject)) {
+                            recent.remove(subject)
+                            prefs(context).edit().putString("recent", recent.toString()).commit()
+                        }
+                    }
+                    true
+                } else {
+                    val noticeId = payload.optLong("id", 0L)
+                    if (noticeId > 0L && wasSeen(context, noticeId)) return@guarded true
+                    val kind = payload.optString("kind", "")
+                    val title = payload.optString("title", "")
+                    val body = payload.optString("body", "")
+                    val link = payload.optString("link", "/dashboard").ifEmpty { "/dashboard" }
+                    val channel = payload.optString("channel", "").ifEmpty { channelForKind(kind) }
+                    if (title.isEmpty() && body.isEmpty()) false else {
+                        val posted = postTagged(context, subject, title, body, link, "server", channel)
+                        if (posted && noticeId > 0L) markSeen(context, noticeId)
+                        posted
+                    }
+                }
+            }
+            else -> false
+        }
+    }
     /**
      * Shows a notice unless the other source ("local" prediction or "server") showed the same
      * tag recently; a still-visible one with the same tag is replaced. Each source already
      * reports a condition once, so a repeat from the same source is a new occurrence.
      */
-    @Synchronized @JvmStatic fun postTagged(context: Context, tag: String, title: String, body: String, target: String, source: String): Boolean = guarded(false) {
+    @Synchronized @JvmStatic fun postTagged(
+        context: Context,
+        tag: String,
+        title: String,
+        body: String,
+        target: String,
+        source: String,
+        channelId: String = CHANNEL_GAME,
+    ): Boolean = guarded(false) {
         val now = System.currentTimeMillis()
         val recent = JSONObject(prefs(context).getString("recent", "{}"))
         for (key in recent.keys().asSequence().toList()) {
@@ -279,7 +436,7 @@ object AhdNotifications {
         val serverOnly = tag.endsWith(SERVER_ONLY_SUFFIX)
         if (serverOnly && source != "server") true // dropped on purpose; deliver() already skips these
         else if (!serverOnly && previous != null && previous.optString("source") != source) true else {
-            val posted = post(context, TAGGED_ID, title, body, tag, target)
+            val posted = post(context, TAGGED_ID, title, body, tag, target, channelId)
             if (posted) recent.put(tag, JSONObject().put("at", now).put("source", source))
             prefs(context).edit().putString("recent", recent.toString()).apply()
             posted
@@ -287,6 +444,7 @@ object AhdNotifications {
     }
     @JvmStatic fun rememberChannel(context: Context, name: String): Unit = guarded(Unit) {
         prefs(context).edit().putString("channel", name).apply()
+        ensureChannels(context)
     }
     /**
      * A server change: removes the shown game-status notices (reminders and server notices of
@@ -295,20 +453,32 @@ object AhdNotifications {
     @Synchronized @JvmStatic fun forgetServer(context: Context): Boolean = guarded(false) {
         val manager = context.getSystemService(NotificationManager::class.java)
         for (shown in manager.activeNotifications) {
-            val gameStatus = if (Build.VERSION.SDK_INT >= 26) shown.notification.channelId == CHANNEL_ID else shown.id != AhdUpdater.NOTICE_ID
-            if (gameStatus) manager.cancel(shown.tag, shown.id)
+            val managed = if (Build.VERSION.SDK_INT >= 26) {
+                shown.notification.channelId in setOf(CHANNEL_GAME, CHANNEL_ACCOUNT, LEGACY_CHANNEL_ID)
+            } else shown.id != AhdUpdater.NOTICE_ID
+            if (managed) manager.cancel(shown.tag, shown.id)
         }
-        prefs(context).edit().remove("recent").commit()
+        prefs(context).edit().remove("recent").remove("seen_ids").commit()
     }
     @Suppress("DEPRECATION")
-    private fun post(context: Context, id: Int, title: String, body: String, tag: String? = null, target: String = "/dashboard"): Boolean = guarded(false) {
+    private fun post(
+        context: Context,
+        id: Int,
+        title: String,
+        body: String,
+        tag: String? = null,
+        target: String = "/dashboard",
+        channelId: String = CHANNEL_GAME,
+    ): Boolean = guarded(false) {
         if (!permissionGranted(context)) false else {
-            ensureChannel(context, prefs(context).getString("channel", "AHD") ?: "AHD")
-            val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, CHANNEL_ID)
-                else Notification.Builder(context).setPriority(Notification.PRIORITY_DEFAULT)
+            ensureChannels(context)
+            val resolvedChannel = if (channelId == CHANNEL_ACCOUNT) CHANNEL_ACCOUNT else CHANNEL_GAME
+            val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, resolvedChannel)
+                else Notification.Builder(context).setPriority(Notification.PRIORITY_HIGH)
             val icon = context.resources.getIdentifier("ic_stat_ahd", "drawable", context.packageName)
             val notification = builder.setSmallIcon(if (icon == 0) android.R.drawable.ic_popup_reminder else icon)
                 .setContentTitle(title).setContentText(body).setStyle(Notification.BigTextStyle().bigText(body))
+                .setCategory(if (resolvedChannel == CHANNEL_GAME) Notification.CATEGORY_REMINDER else Notification.CATEGORY_STATUS)
                 .setAutoCancel(true).setContentIntent(openIntent(context, tag?.hashCode() ?: id, target)).setShowWhen(true).build()
             context.getSystemService(NotificationManager::class.java).notify(tag, id, notification)
             true
@@ -317,11 +487,12 @@ object AhdNotifications {
     @JvmStatic fun showNow(context: Context, channelName: String, json: String): Boolean = guarded(false) {
         val entry = JSONObject(json)
         prefs(context).edit().putString("channel", channelName).apply()
-        post(context, entry.getInt("id"), entry.getString("title"), entry.getString("body"))
+        post(context, entry.getInt("id"), entry.getString("title"), entry.getString("body"), channelId = CHANNEL_ACCOUNT)
     }
     // After a reboot or an update: cancels and forgets the retired reminders of older
     // versions, then re-arms (or delivers, when overdue) the others.
     @JvmStatic fun restore(context: Context): Unit = guarded(Unit) {
+        ensureChannels(context)
         val stored = JSONArray(prefs(context).getString("entries", "[]"))
         val alarms = context.getSystemService(AlarmManager::class.java)
         val entries = JSONArray()
@@ -341,15 +512,13 @@ object AhdNotifications {
 }
 class AhdAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == AhdNotifications.ACTION_ALARM) AhdNotifications.deliver(context, intent.getIntExtra("id", 0), intent.getStringExtra("title") ?: "", intent.getStringExtra("body") ?: "", intent.getStringExtra("tag") ?: "")
-    }
-}
-class AhdBootReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-            AhdNotifications.restore(context)
-            AhdInbox.restore(context)
-            if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) AhdUpdater.afterUpdate(context)
+        if (intent.action == AhdNotifications.ACTION_ALARM) {
+            AhdBgGuard.enter()
+            try {
+                AhdNotifications.deliver(context, intent.getIntExtra("id", 0), intent.getStringExtra("title") ?: "", intent.getStringExtra("body") ?: "", intent.getStringExtra("tag") ?: "")
+            } finally {
+                AhdBgGuard.leave()
+            }
         }
     }
 }
@@ -556,12 +725,148 @@ object AhdSessionFormat {
     }
 }
 
+// Device-scoped bearer token (`ahdd_…`), sealed with an Android Keystore AES-256-GCM key in
+// `device-token.enc` (excluded from backups/transfers). Unlike AhdSessionStore, transient
+// Keystore busy errors NEVER discard the sealed token: background jobs simply retry later.
+object AhdDeviceTokenStore {
+    const val SEALED_FILE = "device-token.enc"
+    private const val KEY_ALIAS = "ahd_device_token"
+    private const val KEYSTORE = "AndroidKeyStore"
+    class Unavailable(cause: Throwable) : Exception("device token store unavailable", cause)
+    private val lock = Any()
+    private fun warn(message: String, error: Throwable) = Log.w("AHD", "$message: ${error.javaClass.name}")
+
+    @JvmStatic fun hasToken(context: Context): Boolean = synchronized(lock) {
+        File(context.filesDir, SEALED_FILE).exists()
+    }
+
+    @JvmStatic fun write(context: Context, token: String): Boolean = synchronized(lock) {
+        try {
+            val clean = AhdDeviceTokenFormat.normalize(token)
+            if (clean == null) clear(context) else {
+                seal(context, clean)
+                true
+            }
+        } catch (error: Throwable) {
+            warn("Could not save the device token", error)
+            false
+        }
+    }
+
+    @JvmStatic fun clear(context: Context): Boolean = synchronized(lock) {
+        val sealed = File(context.filesDir, SEALED_FILE)
+        val tmp = File(context.filesDir, ".$SEALED_FILE.tmp")
+        sealed.delete()
+        tmp.delete()
+        !sealed.exists()
+    }
+
+    /** Returns "Bearer ahdd_…" or null when absent; throws [Unavailable] on transient Keystore busy. */
+    @JvmStatic fun bearerHeader(context: Context): String? = read(context)?.let { "Bearer $it" }
+
+    private fun read(context: Context): String? = synchronized(lock) {
+        val sealed = File(context.filesDir, SEALED_FILE)
+        if (!sealed.exists()) return null
+        try {
+            val key = keyStore().getKey(KEY_ALIAS, null) as SecretKey? ?: return discard(sealed)
+            AhdDeviceTokenFormat.open(key, sealed.readBytes())
+        } catch (error: Throwable) {
+            if (AhdDeviceTokenFormat.isPermanent(error) || error is KeyPermanentlyInvalidatedException) {
+                return discard(sealed)
+            }
+            // Never discard on transient Keystore busy errors (e.g. early boot).
+            warn("Device token store temporarily unavailable", error)
+            throw Unavailable(error)
+        }
+    }
+
+    private fun discard(sealed: File): String? {
+        Log.w("AHD", "The saved device token cannot be opened on this device; cleared")
+        sealed.delete()
+        return null
+    }
+
+    private fun keyStore(): KeyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+    private fun newKey(): SecretKey = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE).run {
+        init(KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build())
+        generateKey()
+    }
+    private fun seal(context: Context, token: String) {
+        val store = keyStore()
+        val existing = store.getKey(KEY_ALIAS, null) as SecretKey?
+        val bytes = if (existing == null) AhdDeviceTokenFormat.seal(newKey(), token) else try {
+            AhdDeviceTokenFormat.seal(existing, token)
+        } catch (error: KeyPermanentlyInvalidatedException) {
+            store.deleteEntry(KEY_ALIAS)
+            AhdDeviceTokenFormat.seal(newKey(), token)
+        }
+        val temporary = File(context.filesDir, ".$SEALED_FILE.tmp")
+        temporary.outputStream().use { out -> out.write(bytes); out.fd.sync() }
+        if (!temporary.renameTo(File(context.filesDir, SEALED_FILE))) {
+            temporary.delete()
+            throw java.io.IOException("could not replace the sealed device token")
+        }
+    }
+}
+
+/** Android-free parts of [AhdDeviceTokenStore], tested in android/test/AhdDeviceTokenFormatTest.kt. */
+object AhdDeviceTokenFormat {
+    private val MAGIC = byteArrayOf('A'.code.toByte(), 'H'.code.toByte(), 'D'.code.toByte(), 'T'.code.toByte())
+    private const val VERSION: Byte = 1
+    private const val TAG_BITS = 128
+    private val AAD = "cc.attodao.ahd device-token v1".toByteArray(Charsets.UTF_8)
+    class Malformed : Exception("malformed sealed device token")
+
+    fun normalize(text: String): String? {
+        val trimmed = text.trim()
+        return if (trimmed.startsWith("ahdd_") && trimmed.length >= 37 && trimmed.length <= 140 &&
+            trimmed.all { it.isLetterOrDigit() || it == '-' || it == '_' }) trimmed else null
+    }
+
+    fun encode(iv: ByteArray, ciphertext: ByteArray): ByteArray =
+        MAGIC + byteArrayOf(VERSION, iv.size.toByte()) + iv + ciphertext
+
+    fun decode(bytes: ByteArray): Pair<ByteArray, ByteArray>? {
+        val header = MAGIC.size + 2
+        if (bytes.size < header || !bytes.copyOfRange(0, MAGIC.size).contentEquals(MAGIC) || bytes[MAGIC.size] != VERSION) return null
+        val ivLength = bytes[MAGIC.size + 1].toInt()
+        if (ivLength !in 12..16 || bytes.size < header + ivLength + TAG_BITS / 8) return null
+        return bytes.copyOfRange(header, header + ivLength) to bytes.copyOfRange(header + ivLength, bytes.size)
+    }
+
+    fun seal(key: SecretKey, token: String): ByteArray {
+        val clean = normalize(token) ?: throw Malformed()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        cipher.updateAAD(AAD)
+        return encode(cipher.iv, cipher.doFinal(clean.toByteArray(Charsets.UTF_8)))
+    }
+
+    fun open(key: SecretKey, bytes: ByteArray): String {
+        val (iv, ciphertext) = decode(bytes) ?: throw Malformed()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
+        cipher.updateAAD(AAD)
+        return normalize(String(cipher.doFinal(ciphertext), Charsets.UTF_8)) ?: throw Malformed()
+    }
+
+    fun isPermanent(error: Throwable): Boolean = error is Malformed || error is AEADBadTagException
+}
+
 // Server notices (the same ones the web's Webhook gets): the app registers this installation
-// with the server, then this polls its inbox with the stored session cookie, in the foreground
-// (pollNow), every 15 minutes through JobScheduler, and on a UnifiedPush wake-up (AhdPush).
+// with the server, then this polls its inbox with the device-scoped bearer token (falling back
+// to the session cookie before upgrade), in the foreground (pollNow), every 15 minutes through
+// JobScheduler, and after direct UnifiedPush messages (AhdPush).
 object AhdInbox {
     private const val JOB_ID = 0x41484431
+    const val SYNC_JOB_ID = 0x41484433
     private const val PAGES = 5
+    // Registered by AhdPush (kotlin/AhdPush.kt) without creating a MainActivity -> kotlin reference.
+    @Volatile @JvmStatic var beforePollHook: ((Context) -> Unit)? = null
     private fun prefs(context: Context) = context.getSharedPreferences("ahd_inbox", Context.MODE_PRIVATE)
     private inline fun <T> guarded(fallback: T, block: () -> T): T = try { block() } catch (error: Throwable) {
         Log.w("AHD", "App inbox operation failed", error)
@@ -573,7 +878,16 @@ object AhdInbox {
         val device = prefs.getString("device", null)
         if (device == null) null else JSONObject().put("device", device).put("owner", prefs.getString("owner", "")).toString()
     }
-    /** {"origin","device","owner","cursor","agent"}; a new device starts at its cursor. */
+    @JvmStatic fun lastPollAtMs(context: Context): Long = guarded(0L) {
+        prefs(context).getLong("last_poll_at", 0L)
+    }
+    @JvmStatic fun hasDeviceToken(context: Context): Boolean = guarded(false) {
+        AhdDeviceTokenStore.hasToken(context)
+    }
+    @JvmStatic fun setDeviceToken(context: Context, token: String): Boolean = guarded(false) {
+        AhdDeviceTokenStore.write(context, token)
+    }
+    /** {"origin","device","owner","cursor","agent","device_token"?}; a new device starts at its cursor. */
     @JvmStatic fun configure(context: Context, channelName: String, json: String): Boolean = guarded(false) {
         val config = JSONObject(json)
         val prefs = prefs(context)
@@ -585,6 +899,8 @@ object AhdInbox {
             edit.putString("device", config.getString("device")).putLong("cursor", config.getLong("cursor"))
         }
         edit.commit()
+        val token = config.optString("device_token", "")
+        if (token.isNotEmpty()) AhdDeviceTokenStore.write(context, token)
         AhdNotifications.rememberChannel(context, channelName)
         pollNow(context)
         true
@@ -592,13 +908,19 @@ object AhdInbox {
     /** Ends the registration; false when the stored state could not be removed. */
     @JvmStatic fun stop(context: Context): Boolean = guarded(false) {
         val cleared = prefs(context).edit().clear().commit()
-        context.getSystemService(JobScheduler::class.java).cancel(JOB_ID)
+        AhdDeviceTokenStore.clear(context)
+        val scheduler = context.getSystemService(JobScheduler::class.java)
+        scheduler.cancel(JOB_ID)
+        scheduler.cancel(SYNC_JOB_ID)
         cleared
     }
     @JvmStatic fun pollNow(context: Context): Boolean = guarded(false) {
         restore(context)
         val app = context.applicationContext
-        Thread { poll(app) }.start()
+        Thread {
+            AhdBgGuard.enter()
+            try { poll(app) } finally { AhdBgGuard.leave() }
+        }.start()
         true
     }
     @JvmStatic fun restore(context: Context): Unit = guarded(Unit) {
@@ -615,17 +937,28 @@ object AhdInbox {
         scheduler.schedule(job)
     }
     /**
+     * Background authentication header: prefers the device-scoped bearer token (`ahdd_…`) so
+     * closed-app background work survives interactive session expiry; falls back to the session
+     * cookie for legacy installations prior to token upgrade. Throws Unavailable on transient
+     * Keystore busy errors so callers retry without signing out.
+     */
+    @JvmStatic fun authHeader(context: Context): Pair<String, String>? {
+        val bearer = AhdDeviceTokenStore.bearerHeader(context)
+        if (bearer != null) return Pair("Authorization", bearer)
+        val cookie = AhdSessionStore.cookieHeader(context)
+        return if (cookie != null) Pair("Cookie", cookie) else null
+    }
+    /**
      * An authenticated request about the registered installation
      * (`…/app-devices/{id}<suffix>`, e.g. "/push"): status and body, or null when there is no
-     * registration or session, the session store is unavailable for now, or the server is
-     * unreachable.
+     * registration or credential, the Keystore is unavailable for now, or the server is unreachable.
      */
     @JvmStatic fun deviceRequest(context: Context, method: String, suffix: String, body: String?): Pair<Int, String>? = guarded(null) {
         val prefs = prefs(context)
         val device = prefs.getString("device", null)
         val origin = prefs.getString("origin", null)
-        val cookie = AhdSessionStore.cookieHeader(context)
-        if (device == null || origin == null || cookie == null) null else {
+        val auth = authHeader(context)
+        if (device == null || origin == null || auth == null) null else {
             val url = URL("$origin/api/v1/me/notifications/app-devices/${URLEncoder.encode(device, "UTF-8")}$suffix")
             val connection = url.openConnection() as HttpURLConnection
             try {
@@ -634,8 +967,8 @@ object AhdInbox {
                 connection.connectTimeout = 15000
                 connection.readTimeout = 15000
                 connection.setRequestProperty("Accept", "application/json")
-                connection.setRequestProperty("Origin", origin)
-                connection.setRequestProperty("Cookie", cookie)
+                if (auth.first == "Cookie") connection.setRequestProperty("Origin", origin)
+                connection.setRequestProperty(auth.first, auth.second)
                 connection.setRequestProperty("User-Agent", prefs.getString("agent", "AHD-Android"))
                 if (body != null) {
                     connection.doOutput = true
@@ -655,8 +988,8 @@ object AhdInbox {
         val prefs = prefs(context)
         val device = prefs.getString("device", null)
         val origin = prefs.getString("origin", null)
-        val cookie = AhdSessionStore.cookieHeader(context)
-        if (device == null || origin == null || cookie == null) false else {
+        val auth = authHeader(context)
+        if (device == null || origin == null || auth == null) false else {
             var cursor = prefs.getLong("cursor", 0L)
             var ok = true
             for (page in 0 until PAGES) {
@@ -666,8 +999,8 @@ object AhdInbox {
                 connection.connectTimeout = 15000
                 connection.readTimeout = 15000
                 connection.setRequestProperty("Accept", "application/json")
-                connection.setRequestProperty("Origin", origin)
-                connection.setRequestProperty("Cookie", cookie)
+                if (auth.first == "Cookie") connection.setRequestProperty("Origin", origin)
+                connection.setRequestProperty(auth.first, auth.second)
                 connection.setRequestProperty("User-Agent", prefs.getString("agent", "AHD-Android"))
                 val status = try { connection.responseCode } catch (error: Throwable) { connection.disconnect(); throw error }
                 if (status == 404) {
@@ -685,10 +1018,21 @@ object AhdInbox {
                 val items = inbox.getJSONArray("items")
                 for (i in 0 until items.length()) {
                     val item = items.getJSONObject(i)
-                    AhdNotifications.postTagged(context, item.getString("tag"), item.getString("title"), item.getString("body"), item.getString("url"), "server")
+                    val id = item.optLong("id", 0L)
+                    if (id > 0L && AhdNotifications.wasSeen(context, id)) continue
+                    val kind = item.optString("kind", "")
+                    AhdNotifications.postTagged(
+                        context,
+                        item.getString("tag"),
+                        item.getString("title"),
+                        item.getString("body"),
+                        item.getString("url"),
+                        "server",
+                        AhdNotifications.channelForKind(kind),
+                    )
                 }
                 cursor = inbox.getLong("cursor")
-                prefs.edit().putLong("cursor", cursor).commit()
+                prefs.edit().putLong("cursor", cursor).putLong("last_poll_at", System.currentTimeMillis()).commit()
                 if (!inbox.optBoolean("more", false)) break
             }
             ok
@@ -698,8 +1042,16 @@ object AhdInbox {
 class AhdInboxJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         Thread {
-            val ok = AhdInbox.poll(applicationContext)
-            jobFinished(params, !ok)
+            AhdBgGuard.enter()
+            try {
+                try { AhdInbox.beforePollHook?.invoke(applicationContext) } catch (error: Throwable) {
+                    Log.w("AHD", "Pre-poll push sync hook failed", error)
+                }
+                val ok = AhdInbox.poll(applicationContext)
+                jobFinished(params, !ok)
+            } finally {
+                AhdBgGuard.leave()
+            }
         }.start()
         return true
     }

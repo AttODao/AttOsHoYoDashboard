@@ -232,10 +232,11 @@ web版がWebhookへ送る個人の通知を、すべてアプリでも受け取�
 
 **仕組み**
 
-- 「この端末に通知する」をONにすると、アプリはサーバーに端末を登録します（`POST /api/v1/me/notifications/app-devices`）。サーバーは、Webhookへ送るのと同じ箇所（`Notifier::deliver`）で、同じ通知をそのユーザーの受信箱に入れます。条件、重複排除、文面（通知設定の言語）はWebhookと同じです。通知する種類は、Webhook（`events`）とは別にアプリ用の選択（`app_events`）で決まります（既存の設定はWebhookの選択をコピーして移行）。
-- Kotlinの `AhdInbox`（`android/MainActivity.kt`）が、Keystoreで暗号化して保存したセッションCookie（`AhdSessionStore`、5.7節）で受信箱を読み（`GET …/app-devices/{id}/inbox?after=…`）、Androidの通知を出します。読む時機は、JobSchedulerの定期ジョブ（15分ごと、ネットワーク接続時、アプリを閉じていても・再起動後も）、アプリの表示中の1分ごと、アプリに戻ったとき、登録直後とテスト送信直後です。
-- FCMは使いません。サーバーに外部サービスの資格情報が要らず、Googleのサービスがない端末でも動きます。ポーリングだけでは、アプリを開いていないときに届くまで最大15分程度（Dozeではさらに遅れることがある）かかります。UnifiedPushの配信アプリがあれば、5.9節のプッシュですぐに読みに行けます。
-- 通知チャンネルは5.2節と同じ「ゲームの状態」です。サーバーの重複排除キーをタグにし、同じタグの通知は置き換えます。
+- 「この端末に通知する」をONにすると、アプリはサーバーに端末を登録します（`POST /api/v1/me/notifications/app-devices`）。応答には端末ID・カーソルに加えて端末スコープBearerトークン（`ahdd_…`）が含まれ、Android Keystoreで暗号化して `device-token.enc` に保存します（バックアップ除外。一時的なKeystoreビジーでは破棄しません）。既存登録端末は起動時に `POST …/app-devices/{id}/token` で自動アップグレードします。
+- Kotlinの `AhdInbox`（`android/MainActivity.kt`）は `Bearer ahdd_…`（未発行時のみセッションCookieへフォールバック）で受信箱を読み（`GET …/app-devices/{id}/inbox?after=…`）、ホーム画面ウィジェットも同じく端末トークンを使ってセッション期限切れ後も更新を続けます。
+- UnifiedPush（`android/kotlin/AhdPush.kt`）は公式connector 3.0.0＋組み込みFCMディストリビュータ 3.0.0を採用し、利用者が外部ディストリビュータ（ntfy等）を選択済みであればそれを維持します。エンドポイント取得時は `pending_endpoint` を同期保存し、即時ジョブ `AhdSyncJob` でアップロード・再試行します。暗号化された直接通知ペイロードを `onMessage` 内で同期描画／`dismiss: true` で無音消去したうえで `AhdSyncJob` を起動します。
+- 通知チャンネルは「ゲーム資源・期限（`ahd_ch_game`）」と「アカウント・更新（`ahd_ch_account`）」の2系統を起動時・再起動時に事前作成します。`MainActivity.onDestroy()` のプロセス終了は `AhdBgGuard`（最大10秒待機）で保護し、バックグラウンドのプッシュ処理や同期ジョブを中断しません。
+- 通知設定ページに「プッシュ診断」カード（プッシュ登録・端末トークン・通知権限・バッテリー制限・最終受信と `[テスト通知]`・`[再登録]`・`[制限を解除]`・`[OS通知設定 ↗]`）を追加しました。`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 権限を宣言しています。
 - 樹脂・開拓力の上限（`resource_full`）はこの経路だけで届きます。サーバーは、上限の予測時刻を過ぎたら1分以内に状態を取り直し、その取得で上限なら送ります（使っていれば送りません）。ポーリングでは表示まで最大15分程度かかります（UnifiedPushならすぐ）。
 - タップすると、通知を扱う画面を開きます：ログインボーナスの結果 → 設定 › 報酬、Cookieの失効 → 設定 › 連携、ログイン・ログイン失敗 → 設定 › 認証・セキュリティ、テスト → 設定 › 通知、ゲームの状態 → ダッシュボード（`navigation::notification_target`）。
 - 通知の許可は5.2節と同じです（ONにしたときにAndroid 13以降なら `POST_NOTIFICATIONS` を求め、拒否されたら警告と設定へのボタンを出す）。

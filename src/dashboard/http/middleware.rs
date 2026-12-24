@@ -6,6 +6,7 @@ use super::{
 use crate::dashboard::{
     auth::{
         api_tokens::{self, ApiTokens},
+        device_tokens::{self, DeviceTokens},
         sessions::{Credential, Identity, Sessions},
     },
     error::{Error, Result},
@@ -129,11 +130,25 @@ async fn token_identity(
             .ok_or(Error::Unauthorized)?,
         _ => return Err(Error::Unauthorized),
     };
+    let route = route.ok_or(Error::Forbidden)?;
+    if token.starts_with(device_tokens::PREFIX) {
+        let identity =
+            DeviceTokens::authenticate(&app.accounts.db, &device_tokens::hash_hex(token)?).await?;
+        let Credential::DeviceToken { device_id } = identity.credential else {
+            return Err(Error::Unauthorized);
+        };
+        if !device_tokens::permits(method, route) {
+            return Err(Error::Forbidden);
+        }
+        if let Err(error) = DeviceTokens::touch(&app.accounts.db, device_id).await {
+            tracing::warn!(error = %error, "device token activity not recorded");
+        }
+        return Ok(identity);
+    }
     let identity = ApiTokens::authenticate(&app.accounts.db, &api_tokens::hash(token)?).await?;
     let Credential::ApiToken { id, scope } = identity.credential else {
         return Err(Error::Unauthorized);
     };
-    let route = route.ok_or(Error::Forbidden)?;
     if !api_tokens::permits(scope, method, route) {
         return Err(Error::Forbidden);
     }
