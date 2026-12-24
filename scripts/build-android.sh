@@ -40,6 +40,14 @@ done
 # dx adds the library for this target but keeps other ABIs' from earlier builds, which
 # could carry another AHD_SERVER_URL: the APK must hold this build only.
 rm -rf "$project/app/src/main/jniLibs"
+# Strip previously appended AHD Gradle blocks before dx's pass 1 so repeated runs and
+# upgrades from older cached projects stay idempotent even if dx resets build.gradle.kts.
+gradle="$project/app/build.gradle.kts"
+if [ -f "$gradle" ]; then
+  awk '/^\/\/ AHD: (JVM unit tests|UnifiedPush)/ { exit } { print }' "$gradle" \
+    | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > "$gradle.tmp"
+  mv "$gradle.tmp" "$gradle"
+fi
 
 export AHD_SERVER_URL
 dx build --package attos-dashboard-ui --platform android --target "$target" "$@"
@@ -129,24 +137,58 @@ fi
 if [ "$profile" = debug ]; then
   grep -q AhdIndicatorSamplesActivity "$manifest"
 fi
+# embedded-fcm-distributor 3.1.0 compiles against kotlin-stdlib 2.3.0 (connector 3.3.6 uses
+# 2.2.10), whereas dx generates Kotlin Gradle plugin 2.0.x. Upgrade the Kotlin plugin before
+# pass 2 so Gradle compiles Kotlin 2.3 metadata cleanly, and replace dx's deprecated
+# kotlinOptions block (a script compilation error under Kotlin Gradle plugin 2.3.0) with the
+# Kotlin 2.x compilerOptions DSL.
+root_gradle="$project/build.gradle.kts"
+test -f "$root_gradle"
+sed -i 's/org\.jetbrains\.kotlin:kotlin-gradle-plugin:[0-9][0-9.]*"/org.jetbrains.kotlin:kotlin-gradle-plugin:2.3.0"/' "$root_gradle"
+grep -qF 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.3.0' "$root_gradle"
+if grep -q 'kotlinOptions' "$gradle"; then
+  awk '
+    /^[[:space:]]*kotlinOptions[[:space:]]*\{[[:space:]]*$/ { in_ko=1; next }
+    in_ko && /^[[:space:]]*\}[[:space:]]*$/ { in_ko=0; next }
+    !in_ko { print }
+  ' "$gradle" > "$gradle.tmp"
+  mv "$gradle.tmp" "$gradle"
+fi
+if grep -q 'kotlinOptions' "$gradle"; then
+  echo "Failed to strip deprecated kotlinOptions block from $gradle" >&2
+  exit 1
+fi
+if ! grep -qF '// AHD: Kotlin JVM target' "$gradle"; then
+  cat <<'EOF' >> "$gradle"
+
+// AHD: Kotlin JVM target (replaces deprecated kotlinOptions for Kotlin Gradle plugin 2.3.0)
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+EOF
+fi
 # Android only installs an update when versionCode does not go down; dx always writes 1.
-gradle="$project/app/build.gradle.kts"
 if ! grep -qF '// AHD: JVM unit tests' "$gradle"; then
-  printf '\n%s\n' \
-    '// AHD: JVM unit tests for the home-screen widget model (scripts/test-android.sh)' \
-    'dependencies {' \
-    '    testImplementation("junit:junit:4.13.2")' \
-    '    testImplementation("org.json:json:20240303")' \
-    '}' >> "$gradle"
+  cat <<'EOF' >> "$gradle"
+
+// AHD: JVM unit tests for the home-screen widget model (scripts/test-android.sh)
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+}
+EOF
 fi
 if ! grep -qF '// AHD: UnifiedPush' "$gradle"; then
-  printf '\n%s\n' \
-    '// AHD: UnifiedPush connector with the embedded FCM distributor.' \
-    '// 3.0.0 of both keeps kotlin-stdlib 2.0.x, which the Kotlin 2.0 plugin of dx compiles against.' \
-    'dependencies {' \
-    '    implementation("org.unifiedpush.android:connector:3.0.0")' \
-    '    implementation("org.unifiedpush.android:embedded-fcm-distributor:3.0.0")' \
-    '}' >> "$gradle"
+  cat <<'EOF' >> "$gradle"
+
+// AHD: UnifiedPush connector 3.3.6 with embedded FCM distributor 3.1.0 (Messenger IPC).
+dependencies {
+    implementation("org.unifiedpush.android:connector:3.3.6")
+    implementation("org.unifiedpush.android:embedded-fcm-distributor:3.1.0")
+}
+EOF
 fi
 version=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)"[[:space:]]*$/\1/p' "$gradle")
 if [[ ! "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
