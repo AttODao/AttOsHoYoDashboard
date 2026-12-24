@@ -365,6 +365,7 @@ pub(super) fn use_device_notifications(state: Signal<AppState>) -> DeviceNotific
                     crate::platform::sleep_ms(FOREGROUND_POLL_MS as u32).await;
                     if visible.get() && *server.peek() == Server::Active {
                         poll(&last_poll, false);
+                        refresh_push(push, diagnostics);
                     }
                 }
             })

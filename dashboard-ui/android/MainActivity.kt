@@ -917,10 +917,22 @@ object AhdInbox {
     @JvmStatic fun pollNow(context: Context): Boolean = guarded(false) {
         restore(context)
         val app = context.applicationContext
-        Thread {
-            AhdBgGuard.enter()
-            try { poll(app) } finally { AhdBgGuard.leave() }
-        }.start()
+        AhdBgGuard.enter()
+        try {
+            Thread {
+                try {
+                    try { beforePollHook?.invoke(app) } catch (error: Throwable) {
+                        Log.w("AHD", "Pre-poll push sync hook failed", error)
+                    }
+                    poll(app)
+                } finally {
+                    AhdBgGuard.leave()
+                }
+            }.start()
+        } catch (error: Throwable) {
+            AhdBgGuard.leave()
+            throw error
+        }
         true
     }
     @JvmStatic fun restore(context: Context): Unit = guarded(Unit) {
@@ -948,10 +960,42 @@ object AhdInbox {
         val cookie = AhdSessionStore.cookieHeader(context)
         return if (cookie != null) Pair("Cookie", cookie) else null
     }
+    private fun executeDeviceRequest(
+        url: URL,
+        origin: String,
+        agent: String,
+        method: String,
+        auth: Pair<String, String>,
+        body: String?,
+    ): Pair<Int, String> {
+        val connection = url.openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = method
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 15000
+            connection.readTimeout = 15000
+            connection.setRequestProperty("Accept", "application/json")
+            if (auth.first == "Cookie") connection.setRequestProperty("Origin", origin)
+            connection.setRequestProperty(auth.first, auth.second)
+            connection.setRequestProperty("User-Agent", agent)
+            if (body != null) {
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
+            val status = connection.responseCode
+            val stream = if (status < 400) connection.inputStream else connection.errorStream
+            return Pair(status, stream?.bufferedReader()?.use { it.readText() } ?: "")
+        } finally {
+            connection.disconnect()
+        }
+    }
     /**
      * An authenticated request about the registered installation
      * (`…/app-devices/{id}<suffix>`, e.g. "/push"): status and body, or null when there is no
      * registration or credential, the Keystore is unavailable for now, or the server is unreachable.
+     * On 401/403 with a device bearer token, retries once with the session cookie and Origin
+     * header without discarding the sealed device token.
      */
     @JvmStatic fun deviceRequest(context: Context, method: String, suffix: String, body: String?): Pair<Int, String>? = guarded(null) {
         val prefs = prefs(context)
@@ -960,27 +1004,15 @@ object AhdInbox {
         val auth = authHeader(context)
         if (device == null || origin == null || auth == null) null else {
             val url = URL("$origin/api/v1/me/notifications/app-devices/${URLEncoder.encode(device, "UTF-8")}$suffix")
-            val connection = url.openConnection() as HttpURLConnection
-            try {
-                connection.requestMethod = method
-                connection.instanceFollowRedirects = false
-                connection.connectTimeout = 15000
-                connection.readTimeout = 15000
-                connection.setRequestProperty("Accept", "application/json")
-                if (auth.first == "Cookie") connection.setRequestProperty("Origin", origin)
-                connection.setRequestProperty(auth.first, auth.second)
-                connection.setRequestProperty("User-Agent", prefs.getString("agent", "AHD-Android"))
-                if (body != null) {
-                    connection.doOutput = true
-                    connection.setRequestProperty("Content-Type", "application/json")
-                    connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                }
-                val status = connection.responseCode
-                val stream = if (status < 400) connection.inputStream else connection.errorStream
-                Pair(status, stream?.bufferedReader()?.use { it.readText() } ?: "")
-            } finally {
-                connection.disconnect()
-            }
+            val agent = prefs.getString("agent", "AHD-Android") ?: "AHD-Android"
+            val first = executeDeviceRequest(url, origin, agent, method, auth, body)
+            if (auth.first == "Authorization" && (first.first == 401 || first.first == 403)) {
+                val cookie = try { AhdSessionStore.cookieHeader(context) } catch (error: AhdSessionStore.Unavailable) { null }
+                if (cookie != null) {
+                    Log.w("AHD", "Device token rejected (${first.first}) on $method $suffix; retrying with session cookie")
+                    executeDeviceRequest(url, origin, agent, method, Pair("Cookie", cookie), body)
+                } else first
+            } else first
         }
     }
     /** One read pass; returns false when nothing could be fetched. */

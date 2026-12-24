@@ -233,10 +233,10 @@ web版がWebhookへ送る個人の通知を、すべてアプリでも受け取�
 **仕組み**
 
 - 「この端末に通知する」をONにすると、アプリはサーバーに端末を登録します（`POST /api/v1/me/notifications/app-devices`）。応答には端末ID・カーソルに加えて端末スコープBearerトークン（`ahdd_…`）が含まれ、Android Keystoreで暗号化して `device-token.enc` に保存します（バックアップ除外。一時的なKeystoreビジーでは破棄しません）。既存登録端末は起動時に `POST …/app-devices/{id}/token` で自動アップグレードします。
-- Kotlinの `AhdInbox`（`android/MainActivity.kt`）は `Bearer ahdd_…`（未発行時のみセッションCookieへフォールバック）で受信箱を読み（`GET …/app-devices/{id}/inbox?after=…`）、ホーム画面ウィジェットも同じく端末トークンを使ってセッション期限切れ後も更新を続けます。
-- UnifiedPush（`android/kotlin/AhdPush.kt`）は公式connector 3.0.0＋組み込みFCMディストリビュータ 3.0.0を採用し、利用者が外部ディストリビュータ（ntfy等）を選択済みであればそれを維持します。エンドポイント取得時は `pending_endpoint` を同期保存し、即時ジョブ `AhdSyncJob` でアップロード・再試行します。暗号化された直接通知ペイロードを `onMessage` 内で同期描画／`dismiss: true` で無音消去したうえで `AhdSyncJob` を起動します。
+- Kotlinの `AhdInbox`（`android/MainActivity.kt`）は `Bearer ahdd_…`（未発行時、および `deviceRequest` が `401`／`403` を返したときは端末トークンを破棄せずセッションCookie＋`Origin` へ1回フォールバック）で受信箱・プッシュAPIを呼び、前面の `pollNow` でも `beforePollHook` で未送信エンドポイントをフラッシュします。ホーム画面ウィジェットも同じく端末トークンを使ってセッション期限切れ後も更新を続けます。
+- UnifiedPush（`android/kotlin/AhdPush.kt`・`AhdPushStateModel.kt`）は公式connector 3.0.0＋組み込みFCMディストリビュータ 3.0.0を採用し、利用者が外部ディストリビュータ（ntfy等）を選択済みであればそれを維持します。`AhdPushService` の各コールバックは `AhdBgGuard` で保護し、エンドポイント取得時は `pending_endpoint` を同期保存したうえで、保護された即時バックグラウンド送信（`flushPendingAsync`）と `AhdSyncJob`（API 31+はexpeditedを試行し、拒否・例外時は通常の `JobInfo` へフォールバック）の両方でアップロード・再試行します。`sync` は `GET /push` の `registered` を確認して有効な登録を上書きせず、登録時の例外は `failed`（`register`）へ遷移させます。ディストリビュータ未応答や送信停滞が30秒を超えた場合はタイムアウト（`failed`）へ遷移し、無限に「登録中…」で止まりません。暗号化された直接通知ペイロードを `onMessage` 内で同期描画／`dismiss: true` で無音消去し、状態も `active` へ復元したうえで `AhdSyncJob` を起動します。
 - 通知チャンネルは「ゲーム資源・期限（`ahd_ch_game`）」と「アカウント・更新（`ahd_ch_account`）」の2系統を起動時・再起動時に事前作成します。`MainActivity.onDestroy()` のプロセス終了は `AhdBgGuard`（最大10秒待機）で保護し、バックグラウンドのプッシュ処理や同期ジョブを中断しません。
-- 通知設定ページに「プッシュ診断」カード（プッシュ登録・端末トークン・通知権限・バッテリー制限・最終受信と `[テスト通知]`・`[再登録]`・`[制限を解除]`・`[OS通知設定 ↗]`）を追加しました。`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 権限を宣言しています。
+- 通知設定ページに「プッシュ診断」カード（プッシュ登録・端末トークン・通知権限・バッテリー制限・最終受信と `[テスト通知]`・`[再登録]`・`[制限を解除]`・`[OS通知設定 ↗]`）を追加しました。プッシュ登録とスイッチ下の状態行は、ディストリビュータ待ち・サーバー送信中・各種失敗理由（応答なし・認証エラー・登録先利用不可・接続不可・登録解除・登録失敗）を簡潔に区別して表示します。`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 権限を宣言しています。
 - 樹脂・開拓力の上限（`resource_full`）はこの経路だけで届きます。サーバーは、上限の予測時刻を過ぎたら1分以内に状態を取り直し、その取得で上限なら送ります（使っていれば送りません）。ポーリングでは表示まで最大15分程度かかります（UnifiedPushならすぐ）。
 - タップすると、通知を扱う画面を開きます：ログインボーナスの結果 → 設定 › 報酬、Cookieの失効 → 設定 › 連携、ログイン・ログイン失敗 → 設定 › 認証・セキュリティ、テスト → 設定 › 通知、ゲームの状態 → ダッシュボード（`navigation::notification_target`）。
 - 通知の許可は5.2節と同じです（ONにしたときにAndroid 13以降なら `POST_NOTIFICATIONS` を求め、拒否されたら警告と設定へのボタンを出す）。

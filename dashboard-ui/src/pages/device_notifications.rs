@@ -12,7 +12,7 @@ use crate::{
     components::{Button, ButtonVariant},
     mobile::{
         notify,
-        push::{PushDiagnostics, TestPushResult},
+        push::{HealthTone, PushDiagnostics, TestPushResult},
         reminders::{Outgoing, TEST_NOTIFICATION_ID},
     },
 };
@@ -108,26 +108,18 @@ pub(super) fn DeviceNotificationsCard(state: Signal<AppState>) -> Element {
 fn PushHealthCard(state: Signal<AppState>, server: Server, diag: PushDiagnostics) -> Element {
     let ui = use_preferences();
     let device = use_device_context();
-    let (push_mark, push_text) = match diag.push_status.as_str() {
-        "active" => {
-            let app = diag.distributor.clone().unwrap_or_default();
-            (
-                Status::Done,
-                ui.format("notifications.push_health_registered", &[("app", &app)]),
-            )
-        }
-        "registering" => (
-            Status::Loading,
-            ui.text("notifications.push_health_registering").to_owned(),
-        ),
-        "off" => (
-            Status::Off,
-            ui.text("notifications.push_health_off").to_owned(),
-        ),
-        _ => (
-            Status::Warn,
-            ui.text("notifications.push_health_unregistered").to_owned(),
-        ),
+    let (tone, push_key) = diag.registration_status();
+    let push_mark = match tone {
+        HealthTone::Done => Status::Done,
+        HealthTone::Loading => Status::Loading,
+        HealthTone::Off => Status::Off,
+        HealthTone::Warn => Status::Warn,
+    };
+    let push_text = if push_key == "notifications.push_health_registered" {
+        let app = diag.distributor.clone().unwrap_or_default();
+        ui.format(push_key, &[("app", &app)])
+    } else {
+        ui.text(push_key).to_owned()
     };
     let last_push = if diag.last_push_at_ms > 0 {
         let age_secs = ((crate::platform::now_ms() as i64) - diag.last_push_at_ms).max(0) / 1000;

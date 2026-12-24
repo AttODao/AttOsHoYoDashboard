@@ -10,10 +10,17 @@ pub(crate) struct PushState {
     /// off, no_distributor, waiting, registering, active or failed.
     #[serde(default)]
     status: String,
-    /// Why registration failed: "rejected" (endpoint refused by the server), "server",
-    /// "unregistered" or a distributor reason such as "NETWORK".
+    /// Current registration stage: fetching_vapid, waiting_distributor, uploading_endpoint,
+    /// active, failed, or empty.
+    #[serde(default)]
+    stage: String,
+    /// Why registration failed: "timeout", "auth", "rejected", "server", "network",
+    /// "register", "unregistered", "keys", or a distributor reason such as "NETWORK".
     #[serde(default)]
     reason: String,
+    /// True while a distributor endpoint is queued for upload to the server.
+    #[serde(default)]
+    pending_endpoint: bool,
     /// The distributor app's name.
     #[serde(default)]
     distributor: Option<String>,
@@ -31,16 +38,35 @@ impl PushState {
         match self.status.as_str() {
             _ if !self.wanted => None,
             "no_distributor" => Some(("notifications.device_push_no_distributor", app, "warning")),
+            "registering" if self.stage == "uploading_endpoint" || self.pending_endpoint => {
+                Some(("notifications.device_push_uploading", app, ""))
+            }
             "registering" => Some(("notifications.device_push_pending", app, "")),
             "active" => Some(("notifications.device_push_active", app, "status")),
-            "failed" if self.reason == "rejected" => {
-                Some(("notifications.device_push_rejected", app, "warning"))
+            "failed" => {
+                let key = match self.reason.as_str() {
+                    "timeout" => "notifications.device_push_timeout",
+                    "auth" => "notifications.device_push_auth_failed",
+                    "rejected" => "notifications.device_push_rejected",
+                    "server" | "network" | "NETWORK" => "notifications.device_push_unreachable",
+                    "unregistered" => "notifications.device_push_unregistered",
+                    _ => "notifications.device_push_failed",
+                };
+                Some((key, app, "warning"))
             }
-            "failed" => Some(("notifications.device_push_failed", app, "warning")),
             // Waiting for the server registration, which has its own line above.
             _ => None,
         }
     }
+}
+
+/// Platform-free visual tone for the Push Health registration row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HealthTone {
+    Done,
+    Loading,
+    Off,
+    Warn,
 }
 
 /// Snapshot reported by `AhdPush.diagnosticsJson(context)` for the Push Health card.
@@ -59,6 +85,8 @@ pub(crate) struct PushDiagnostics {
     #[serde(default)]
     pub(crate) push_status: String,
     #[serde(default)]
+    pub(crate) push_stage: String,
+    #[serde(default)]
     pub(crate) push_reason: String,
     #[serde(default)]
     pub(crate) distributor: Option<String>,
@@ -74,6 +102,32 @@ impl PushDiagnostics {
     pub(crate) fn from_json(text: Option<&str>) -> Self {
         text.and_then(|text| serde_json::from_str(text).ok())
             .unwrap_or_default()
+    }
+
+    /// Maps the registration snapshot to a concise Push Health mark tone and catalog key.
+    pub(crate) fn registration_status(&self) -> (HealthTone, &'static str) {
+        match self.push_status.as_str() {
+            "active" => (HealthTone::Done, "notifications.push_health_registered"),
+            "registering" if self.push_stage == "uploading_endpoint" || self.pending_endpoint => {
+                (HealthTone::Loading, "notifications.push_health_uploading")
+            }
+            "registering" => (HealthTone::Loading, "notifications.push_health_registering"),
+            "off" => (HealthTone::Off, "notifications.push_health_off"),
+            "failed" => {
+                let key = match self.push_reason.as_str() {
+                    "timeout" => "notifications.push_health_failed_timeout",
+                    "auth" => "notifications.push_health_failed_auth",
+                    "rejected" => "notifications.push_health_failed_rejected",
+                    "server" | "network" | "NETWORK" => {
+                        "notifications.push_health_failed_unreachable"
+                    }
+                    "unregistered" => "notifications.push_health_failed_unregistered",
+                    _ => "notifications.push_health_failed",
+                };
+                (HealthTone::Warn, key)
+            }
+            _ => (HealthTone::Warn, "notifications.push_health_unregistered"),
+        }
     }
 }
 
@@ -121,25 +175,37 @@ mod tests {
             ))
         );
         assert_eq!(
-            state(r#"{"wanted":true,"status":"registering","distributor":"ntfy"}"#).line(),
-            Some(("notifications.device_push_pending", "ntfy".into(), ""))
+            state(r#"{"wanted":true,"status":"registering","stage":"waiting_distributor","distributor":"Google"}"#).line(),
+            Some(("notifications.device_push_pending", "Google".into(), ""))
+        );
+        assert_eq!(
+            state(r#"{"wanted":true,"status":"registering","stage":"uploading_endpoint","pending_endpoint":true,"distributor":"Google"}"#).line(),
+            Some(("notifications.device_push_uploading", "Google".into(), ""))
         );
         assert_eq!(
             state(r#"{"wanted":true,"status":"active","distributor":"ntfy"}"#).line(),
             Some(("notifications.device_push_active", "ntfy".into(), "status"))
         );
-        assert_eq!(
-            state(r#"{"wanted":true,"status":"failed","reason":"rejected","distributor":"ntfy"}"#)
-                .line()
-                .map(|line| line.0),
-            Some("notifications.device_push_rejected")
-        );
-        assert_eq!(
-            state(r#"{"wanted":true,"status":"failed","reason":"NETWORK"}"#)
-                .line()
-                .map(|line| line.0),
-            Some("notifications.device_push_failed")
-        );
+        for (reason, expected) in [
+            ("timeout", "notifications.device_push_timeout"),
+            ("auth", "notifications.device_push_auth_failed"),
+            ("rejected", "notifications.device_push_rejected"),
+            ("server", "notifications.device_push_unreachable"),
+            ("network", "notifications.device_push_unreachable"),
+            ("NETWORK", "notifications.device_push_unreachable"),
+            ("unregistered", "notifications.device_push_unregistered"),
+            ("register", "notifications.device_push_failed"),
+            ("keys", "notifications.device_push_failed"),
+        ] {
+            let json = format!(
+                r#"{{"wanted":true,"status":"failed","reason":"{reason}","distributor":"Google"}}"#
+            );
+            assert_eq!(
+                state(&json).line().map(|line| (line.0, line.2)),
+                Some((expected, "warning")),
+                "reason={reason}"
+            );
+        }
         assert_eq!(state(r#"{"wanted":true,"status":"waiting"}"#).line(), None);
         // A switched-off state never shows a stale failure.
         assert_eq!(state(r#"{"wanted":false,"status":"failed"}"#).line(), None);
@@ -148,15 +214,74 @@ mod tests {
     #[test]
     fn push_diagnostics_and_test_results_parse_and_map_cleanly() {
         let diag = PushDiagnostics::from_json(Some(
-            r#"{"permission_granted":true,"battery_unrestricted":false,"device_registered":true,"has_device_token":true,"push_wanted":true,"push_status":"active","push_reason":"","distributor":"Google","pending_endpoint":false,"last_push_at_ms":1700000000000,"last_poll_at_ms":1700000001000}"#,
+            r#"{"permission_granted":true,"battery_unrestricted":false,"device_registered":true,"has_device_token":true,"push_wanted":true,"push_status":"active","push_stage":"active","push_reason":"","distributor":"Google","pending_endpoint":false,"last_push_at_ms":1700000000000,"last_poll_at_ms":1700000001000}"#,
         ));
         assert!(diag.permission_granted);
         assert!(!diag.battery_unrestricted);
         assert!(diag.device_registered);
         assert!(diag.has_device_token);
+        assert_eq!(diag.push_stage, "active");
         assert_eq!(diag.distributor.as_deref(), Some("Google"));
         assert_eq!(diag.last_push_at_ms, 1_700_000_000_000);
+        assert_eq!(
+            diag.registration_status(),
+            (HealthTone::Done, "notifications.push_health_registered")
+        );
         assert_eq!(PushDiagnostics::from_json(None), PushDiagnostics::default());
+
+        // Backward-compatible default when push_stage is omitted.
+        let legacy = PushDiagnostics::from_json(Some(
+            r#"{"push_status":"registering","pending_endpoint":true}"#,
+        ));
+        assert_eq!(legacy.push_stage, "");
+        assert_eq!(
+            legacy.registration_status(),
+            (HealthTone::Loading, "notifications.push_health_uploading")
+        );
+
+        let waiting = PushDiagnostics::from_json(Some(
+            r#"{"push_status":"registering","push_stage":"waiting_distributor","pending_endpoint":false}"#,
+        ));
+        assert_eq!(
+            waiting.registration_status(),
+            (HealthTone::Loading, "notifications.push_health_registering")
+        );
+
+        let off = PushDiagnostics::from_json(Some(r#"{"push_status":"off"}"#));
+        assert_eq!(
+            off.registration_status(),
+            (HealthTone::Off, "notifications.push_health_off")
+        );
+
+        let unreg = PushDiagnostics::from_json(Some(r#"{"push_status":"no_distributor"}"#));
+        assert_eq!(
+            unreg.registration_status(),
+            (HealthTone::Warn, "notifications.push_health_unregistered")
+        );
+
+        for (reason, expected) in [
+            ("timeout", "notifications.push_health_failed_timeout"),
+            ("auth", "notifications.push_health_failed_auth"),
+            ("rejected", "notifications.push_health_failed_rejected"),
+            ("server", "notifications.push_health_failed_unreachable"),
+            ("network", "notifications.push_health_failed_unreachable"),
+            ("NETWORK", "notifications.push_health_failed_unreachable"),
+            (
+                "unregistered",
+                "notifications.push_health_failed_unregistered",
+            ),
+            ("register", "notifications.push_health_failed"),
+            ("", "notifications.push_health_failed"),
+        ] {
+            let json = format!(
+                r#"{{"push_status":"failed","push_stage":"failed","push_reason":"{reason}"}}"#
+            );
+            assert_eq!(
+                PushDiagnostics::from_json(Some(&json)).registration_status(),
+                (HealthTone::Warn, expected),
+                "reason={reason}"
+            );
+        }
 
         assert_eq!(
             TestPushResult {
