@@ -147,7 +147,7 @@ devenv shell -- node .pi/skills/impeccable/scripts/launcher.test.mjs
 
 #### 通知
 
-「通知」ページの「この端末に通知する」をONにすると、web版のWebhookと同じ個人の通知（ログインボーナスの結果、Cookieの失効、ログイン、樹脂・開拓力、派遣、参量物質変化器、デイリー・週間、新しい交換コード）を、種類ごとの選択（Webhookとは別。サーバーの `app_events`）に従ってこの端末に表示します。種類ごとの選択は、同じページの表で「この端末」と「Webhook」の列を並べて設定します。アプリはサーバーに端末を登録し、受信箱（`/me/notifications/app-devices/{id}/inbox`）をセッションCookieで15分ごと（JobScheduler。アプリの表示中は1分ごと）に読みます。UnifiedPushの配信アプリ（ntfyなど）が入っていれば、「UnifiedPushですぐに受け取る」をONにすると、受信箱に通知が入ったときにサーバーが暗号化した起床用のプッシュ（通知の内容は含まない）を送り、アプリはすぐに受信箱を読みます。FCMは使いません。配信アプリがない場合やプッシュが届かない場合は15分ごとの確認で届きます。タップすると通知を扱う画面（報酬・連携・セキュリティ・ダッシュボード）を開きます。管理者専用の通知は対象外です。一覧は [docs/notifications-inventory.md](docs/notifications-inventory.md) にあります。
+「通知」ページの「この端末に通知する」をONにすると、web版のWebhookと同じ個人の通知（ログインボーナスの結果、Cookieの失効、ログイン、樹脂・開拓力、派遣、参量物質変化器、デイリー・週間、新しい交換コード）を、種類ごとの選択（Webhookとは別。サーバーの `app_events`）に従ってこの端末に表示します。種類ごとの選択は、同じページの表で「この端末」と「Webhook」の列を並べて設定します。アプリはサーバーに端末を登録して端末スコープのBearerトークン（`ahdd_…`、Android Keystoreで `device-token.enc` に暗号化保存。バックアップ対象外）を受け取り、UnifiedPush（組み込みFCMディストリビュータまたは利用者が選んだ外部ディストリビュータ）で暗号化した直接ペイロード（RFC 8291、`Urgency: high`、`Topic`）をアプリ終了中・VPN外でも即座に表示します。条件が解消すると無音の `dismiss: true` プッシュで古い通知を自動消去します。受信箱（`/me/notifications/app-devices/{id}/inbox`）の15分ごとのポーリング（JobScheduler）もフォールバックとして動き続けます。通知ページには「プッシュ診断」カード（登録・トークン・権限・バッテリー制限・最終受信とテスト通知・再登録・制限解除・OS通知設定）を備えます。タップすると通知を扱う画面（報酬・連携・セキュリティ・ダッシュボード）を開きます。管理者専用の通知は対象外です。一覧は [docs/notifications-inventory.md](docs/notifications-inventory.md) にあります。
 
 これとは別に、洞天宝銭の上限到達、派遣完了、参量物質変化器は、取得した状態から予測した時刻にAndroidのローカルアラームでも通知できます（同じ内容のサーバーの通知が2時間以内に届いた場合は片方だけを表示）。樹脂・開拓力の上限は端末で予測せず、サーバーが予測時刻に状態を取り直して上限を確かめたときだけ届きます（ゲーム内で使った後に古い予測で通知しないため）。アラームは不正確でDozeにより遅れる場合があり、予測の更新はアプリが状態を読み込んだときだけです。強制停止すると次にアプリを起動するまでアラームと受信箱の確認は止まります。`dx serve` のAPKにはreceiverとジョブが入らないため、通知には `build-android` のAPKを使います。
 
@@ -174,7 +174,7 @@ APKは `target/dx/attos-dashboard-ui/debug/android/app/app/build/outputs/apk/deb
 - `AHD_SERVER_URL` と利用者が入力するサーバーは、HTTPS、またはlocalhostのHTTPのみ。未指定時は `http://localhost:8080` で、開発用サーバー（`PUBLIC_ORIGIN: http://localhost:8080`）に `adb reverse tcp:8080 tcp:8080` でつなぐ想定です。
 - エミュレータは `devenv --profile android --profile android-emulator shell`（x86_64イメージ、KVMが必要）で入ります。
 - 言語はメニューで選んだもの（保存）が優先し、保存がなければ端末のロケールで決まります。Android 13以降のアプリ別言語（設定の「アプリの言語」）、なければシステムの言語の一覧を先頭から見て、最初の日本語か英語、どちらもなければ英語です。web版も同じ規則で `navigator.languages` を使います。端末通知とホーム画面ウィジェットの文言も同じ言語です（[docs/android-changes.md](docs/android-changes.md) 5.10）。
-- パッケージ名 `cc.attodao.ahd`、minSdk 24、targetSdk 34（`dashboard-ui/Dioxus.toml`）。権限はINTERNET（dx既定）、更新用の `REQUEST_INSTALL_PACKAGES`、通知用の `POST_NOTIFICATIONS` と `RECEIVE_BOOT_COMPLETED`（再起動後のアラームと受信箱ジョブの復元）です。
+- パッケージ名 `cc.attodao.ahd`、minSdk 24、targetSdk 34（`dashboard-ui/Dioxus.toml`）。権限はINTERNET（dx既定）、更新用の `REQUEST_INSTALL_PACKAGES`、通知用の `POST_NOTIFICATIONS`、`RECEIVE_BOOT_COMPLETED`（再起動後のアラーム・受信箱・UnifiedPushの復元）、`ACCESS_NETWORK_STATE`、`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`（アプリ終了中のプッシュ到達性の確保）です。
 - tao/wryはActivityの破棄・再生成や二つ目の起動に対応しておらず、その場合プロセスが異常終了します。そのためActivityは1つだけ（`singleTask`）で、戻る操作は開いているダイアログがあればいちばん上のものを閉じ（更新のダウンロード中・インストール中は閉じない）、最初の画面ではアプリを閉じずにバックグラウンドへ移し（ホームと同じ）、ダークモード・文字サイズ・表示サイズ・言語・キーボードなどの変更はActivityを作り直さずにその場で反映します。最近使ったアプリから消すなどで破棄されたときはプロセスをそのまま終了し、次回は新しく起動します（`dashboard-ui/android/MainActivity.kt`）。テーマ「システム」は端末のダークモードに追従します。
 
 web版からの変更点（除外した機能とその方法、画面ごとのレイアウト、追加機能の仕様、共通化と分岐、web版への影響、既知の制約）は [docs/android-changes.md](docs/android-changes.md) にまとめています。
@@ -232,7 +232,7 @@ web版からの変更点（除外した機能とその方法、画面ごとの�
 
 | パス | 責務 |
 | --- | --- |
-| `src/dashboard/auth/` | ユーザーのライフサイクル、パスワード、セッション（一覧・個別／他端末の失効・最終利用）、APIトークン（`api_tokens.rs`。発行・失効・Bearer認証・スコープで通せるルート）、パスキー（名前変更・最終利用）（アカウントの有無を明かさないログインoptionsを含む）、削除要求と完了（再試行の待機を含む）、ユーザー名ごとのログイン試行制限、ユーザーごとの現在パスワード確認の試行制限 |
+| `src/dashboard/auth/` | ユーザーのライフサイクル、パスワード、セッション（一覧・個別／他端末の失効・最終利用）、APIトークン（`api_tokens.rs`。発行・失効・Bearer認証・スコープで通せるルート）、端末スコープトークン（`device_tokens.rs`。`ahdd_…` の発行・検証・背景ルート限定許可）、パスキー（名前変更・最終利用）（アカウントの有無を明かさないログインoptionsを含む）、削除要求と完了（再試行の待機を含む）、ユーザー名ごとのログイン試行制限、ユーザーごとの現在パスワード確認の試行制限 |
 | `src/dashboard/auth/app_logins.rs` | ブラウザからアプリへのPKCE（S256）ワンタイムコード承認・交換 |
 | `src/dashboard/http/app_login.rs` | アプリログイン承認・交換のHTTPペイロードとルート |
 | `src/dashboard/http/` | ルート、DTO、Cookie・Bearer APIトークン、Origin・キャッシュの境界、UI配信、ヘルスチェック・メトリクス、報酬・削除・通知・交換コードのバックグラウンド処理の起動と保守 |

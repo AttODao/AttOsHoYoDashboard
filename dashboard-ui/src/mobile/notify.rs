@@ -113,7 +113,15 @@ pub(crate) fn request_permission() {
     let _ = call("requestPermission", "(Landroid/app/Activity;)V", &[], true);
 }
 pub(crate) fn open_settings() {
-    let _ = call("openSettings", "(Landroid/app/Activity;)V", &[], true);
+    let _ = call("openSettings", "(Landroid/app/Activity;)Z", &[], true);
+}
+pub(crate) fn request_battery_unrestricted() {
+    let _ = call(
+        "requestBatteryUnrestricted",
+        "(Landroid/app/Activity;)Z",
+        &[],
+        true,
+    );
 }
 pub(crate) fn schedule(channel: &str, entries: &[Outgoing]) -> bool {
     let Ok(json) = serde_json::to_string(entries) else {
@@ -176,11 +184,43 @@ pub(crate) fn inbox_stop() -> bool {
 pub(crate) fn inbox_poll_now() {
     let _ = call_on(INBOX, "pollNow", "(Landroid/content/Context;)Z", &[], true);
 }
+pub(crate) fn inbox_has_device_token() -> bool {
+    call_on(
+        INBOX,
+        "hasDeviceToken",
+        "(Landroid/content/Context;)Z",
+        &[],
+        true,
+    )
+    .as_deref()
+        == Some("true")
+}
+pub(crate) fn inbox_set_device_token(token: &str) -> bool {
+    call_on(
+        INBOX,
+        "setDeviceToken",
+        "(Landroid/content/Context;Ljava/lang/String;)Z",
+        &[token],
+        true,
+    )
+    .as_deref()
+        == Some("true")
+}
 /// The UnifiedPush state (`mobile::push::PushState` JSON).
 pub(crate) fn push_state() -> Option<String> {
     call_on(
         PUSH,
         "state",
+        "(Landroid/content/Context;)Ljava/lang/String;",
+        &[],
+        true,
+    )
+}
+/// Push Health diagnostics (`mobile::push::PushDiagnostics` JSON).
+pub(crate) fn diagnostics_json() -> Option<String> {
+    call_on(
+        PUSH,
+        "diagnosticsJson",
         "(Landroid/content/Context;)Ljava/lang/String;",
         &[],
         true,
@@ -199,6 +239,16 @@ pub(crate) fn push_set_wanted(wanted: bool) {
 /// Registers with the distributor again (after the inbox registration and at start).
 pub(crate) fn push_sync() {
     let _ = call_on(PUSH, "sync", "(Landroid/content/Context;)Z", &[], true);
+}
+/// Forces a fresh UnifiedPush registration and VAPID fetch.
+pub(crate) fn push_reregister() {
+    let _ = call_on(
+        PUSH,
+        "reregister",
+        "(Landroid/content/Context;)Z",
+        &[],
+        true,
+    );
 }
 /// Ends the distributor registration when the inbox registration ends; true when the keys
 /// and the token are gone.

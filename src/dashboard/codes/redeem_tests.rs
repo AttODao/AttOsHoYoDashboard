@@ -62,6 +62,7 @@ async fn auto_user(
         created_at: Set(Utc::now()),
         last_seen_at: Set(Utc::now()),
         push_subscription: Set(None),
+        ..Default::default()
     }
     .insert(db)
     .await

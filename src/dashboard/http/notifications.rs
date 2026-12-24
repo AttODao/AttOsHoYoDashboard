@@ -32,6 +32,14 @@ pub(super) fn protected_routes() -> Router<App> {
             delete(unregister_app_device),
         )
         .route(
+            "/api/v1/me/notifications/app-devices/{id}/token",
+            post(mint_app_device_token),
+        )
+        .route(
+            "/api/v1/me/notifications/app-devices/{id}/test",
+            post(test_app_device),
+        )
+        .route(
             "/api/v1/me/notifications/app-devices/{id}/inbox",
             get(app_inbox),
         )
@@ -97,6 +105,30 @@ async fn unregister_app_device(
 ) -> Result<StatusCode> {
     service(&app).unregister_app_device(&actor, id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn mint_app_device_token(
+    State(app): State<App>,
+    Extension(actor): Extension<Arc<Identity>>,
+    Path(id): Path<Uuid>,
+    Json(_): Json<EmptyInput>,
+) -> Result<Json<Value>> {
+    Ok(Json(
+        serde_json::to_value(service(&app).mint_app_device_token(&actor, id).await?)
+            .unwrap_or(Value::Null),
+    ))
+}
+
+async fn test_app_device(
+    State(app): State<App>,
+    Extension(actor): Extension<Arc<Identity>>,
+    Path(id): Path<Uuid>,
+    Json(_): Json<EmptyInput>,
+) -> Result<Json<Value>> {
+    Ok(Json(
+        serde_json::to_value(service(&app).test_app_device(&actor, id).await?)
+            .unwrap_or(Value::Null),
+    ))
 }
 
 #[derive(serde::Deserialize)]

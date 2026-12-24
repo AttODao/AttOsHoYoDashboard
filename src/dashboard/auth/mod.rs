@@ -3,6 +3,7 @@ pub(super) mod accounts;
 pub(super) mod administration;
 pub(super) mod api_tokens;
 pub(super) mod app_logins;
+pub(super) mod device_tokens;
 mod login_limit;
 pub(super) mod passkeys;
 pub(super) mod password;

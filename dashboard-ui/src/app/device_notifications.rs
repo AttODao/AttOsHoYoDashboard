@@ -9,7 +9,7 @@ use super::{
 use crate::mobile::{
     inbox::{self, Config, Plan, Registered},
     notify,
-    push::PushState,
+    push::{PushDiagnostics, PushState},
     reminders::{Outgoing, SCHEDULE_FILE, Schedule, Settings, forgets_schedule},
     storage,
 };
@@ -40,6 +40,8 @@ pub(super) struct DeviceNotifications {
     pub(super) server: Signal<Server>,
     /// UnifiedPush as `AhdPush` reports it.
     pub(super) push: Signal<PushState>,
+    /// Closed-app Push Health diagnostics snapshot from Kotlin.
+    pub(super) diagnostics: Signal<PushDiagnostics>,
 }
 impl DeviceNotifications {
     pub(super) fn save(&self) {
@@ -49,14 +51,34 @@ impl DeviceNotifications {
     /// Flips "receive instantly"; Kotlin registers (or unregisters) and reports back.
     pub(super) fn set_push(&self, wanted: bool) {
         notify::push_set_wanted(wanted);
-        refresh_push(self.push);
+        refresh_push(self.push, self.diagnostics);
+    }
+
+    /// Forces a fresh distributor registration and refreshes diagnostics.
+    pub(super) fn reregister_push(&self) {
+        notify::push_reregister();
+        refresh_push(self.push, self.diagnostics);
+    }
+
+    /// Re-reads the Push Health diagnostics snapshot from Kotlin.
+    pub(super) fn refresh_diagnostics(&self) {
+        refresh_push(self.push, self.diagnostics);
+    }
+
+    /// Currently registered server device id, if any.
+    pub(super) fn device_id(&self) -> Option<String> {
+        registered().map(|entry| entry.device)
     }
 }
 
-fn refresh_push(mut push: Signal<PushState>) {
+fn refresh_push(mut push: Signal<PushState>, mut diagnostics: Signal<PushDiagnostics>) {
     let value = PushState::from_json(notify::push_state().as_deref());
     if *push.peek() != value {
         push.set(value);
+    }
+    let diag = PushDiagnostics::from_json(notify::diagnostics_json().as_deref());
+    if *diagnostics.peek() != diag {
+        diagnostics.set(diag);
     }
 }
 pub(super) fn use_device_context() -> DeviceNotifications {
@@ -87,6 +109,8 @@ pub(super) fn use_device_notifications(state: Signal<AppState>) -> DeviceNotific
     let mut granted = use_signal(notify::permission_granted);
     let mut upcoming = use_signal(|| 0);
     let push = use_signal(|| PushState::from_json(notify::push_state().as_deref()));
+    let diagnostics =
+        use_signal(|| PushDiagnostics::from_json(notify::diagnostics_json().as_deref()));
     let server = use_signal(|| {
         if registered().is_some() {
             Server::Active
@@ -158,14 +182,17 @@ pub(super) fn use_device_notifications(state: Signal<AppState>) -> DeviceNotific
     let registering = use_hook(|| Rc::new(Cell::new(false)));
     // The distributor registration is renewed once per app start (UnifiedPush spec).
     let push_synced = use_hook(|| Rc::new(Cell::new(false)));
+    // Seamless in-place APK upgrade: mint a device token once for a pre-existing registration.
+    let token_upgrading = use_hook(|| Rc::new(Cell::new(false)));
     let last_poll = use_hook(|| Rc::new(Cell::new(0_i64)));
     let visible = use_hook(|| Rc::new(Cell::new(true)));
     {
-        let (registering, last_poll, visible, push_synced) = (
+        let (registering, last_poll, visible, push_synced, token_upgrading) = (
             registering.clone(),
             last_poll.clone(),
             visible.clone(),
             push_synced.clone(),
+            token_upgrading.clone(),
         );
         use_effect(move || {
             let snapshot = state.read();
@@ -211,6 +238,10 @@ pub(super) fn use_device_notifications(state: Signal<AppState>) -> DeviceNotific
                                 owner: owner.to_string(),
                                 cursor: view.get("cursor")?.as_i64()?,
                                 agent: crate::mobile::http::USER_AGENT.to_owned(),
+                                device_token: view
+                                    .get("device_token")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned),
                             })
                         });
                         let ok = config
@@ -220,7 +251,7 @@ pub(super) fn use_device_notifications(state: Signal<AppState>) -> DeviceNotific
                             last_poll.set(crate::platform::now_ms() as i64);
                             notify::push_sync();
                             push_synced.set(true);
-                            refresh_push(push);
+                            refresh_push(push, diagnostics);
                         }
                         // A failure is not retried until notifications are switched again,
                         // so a broken bridge cannot pile up server registrations.
@@ -230,9 +261,32 @@ pub(super) fn use_device_notifications(state: Signal<AppState>) -> DeviceNotific
                 }
                 Plan::Keep => {
                     set_server(server, Server::Active);
+                    if let Some(existing) = current.as_ref()
+                        && !notify::inbox_has_device_token()
+                        && !token_upgrading.replace(true)
+                    {
+                        let device_id = existing.device.clone();
+                        let token_upgrading = token_upgrading.clone();
+                        spawn(async move {
+                            if let Ok(view) = crate::api::json::<Value>(
+                                "POST",
+                                &format!("/me/notifications/app-devices/{device_id}/token"),
+                                Some(json!({})),
+                            )
+                            .await
+                                && let Some(token) =
+                                    view.get("device_token").and_then(Value::as_str)
+                            {
+                                let _ = notify::inbox_set_device_token(token);
+                                notify::push_sync();
+                                refresh_push(push, diagnostics);
+                            }
+                            token_upgrading.set(false);
+                        });
+                    }
                     if !push_synced.replace(true) {
                         notify::push_sync();
-                        refresh_push(push);
+                        refresh_push(push, diagnostics);
                     }
                     if visible.get() {
                         poll(&last_poll, false);
@@ -241,7 +295,7 @@ pub(super) fn use_device_notifications(state: Signal<AppState>) -> DeviceNotific
                 Plan::Unregister(device) => {
                     notify::inbox_stop();
                     notify::push_stop();
-                    refresh_push(push);
+                    refresh_push(push, diagnostics);
                     set_server(server, Server::Off);
                     spawn(async move {
                         // Best effort: an unreachable server forgets the device after 30 days.
@@ -256,7 +310,7 @@ pub(super) fn use_device_notifications(state: Signal<AppState>) -> DeviceNotific
                 Plan::Forget => {
                     notify::inbox_stop();
                     notify::push_stop();
-                    refresh_push(push);
+                    refresh_push(push, diagnostics);
                     set_server(server, Server::Off);
                 }
                 Plan::Idle => {
@@ -283,8 +337,8 @@ pub(super) fn use_device_notifications(state: Signal<AppState>) -> DeviceNotific
                 if *granted.peek() != value {
                     granted.set(value);
                 }
-                // "push" from AhdPush; a return to the app may follow a distributor change.
-                refresh_push(push);
+                // "push" from AhdPush; "resume" after battery/OS notification settings return.
+                refresh_push(push, diagnostics);
                 if let Some(target) = notify::take_open_target() {
                     // A widget's game tab applies even before sign-in finishes (cold start).
                     if let Some(game) = navigation::target_game(&target) {
@@ -322,6 +376,7 @@ pub(super) fn use_device_notifications(state: Signal<AppState>) -> DeviceNotific
         upcoming,
         server,
         push,
+        diagnostics,
     };
     use_context_provider(|| device);
     device

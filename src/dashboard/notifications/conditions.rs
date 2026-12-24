@@ -172,27 +172,32 @@ pub(super) fn evaluate(
         }
     }
 
-    // Daily reminder, once per local day after the chosen time.
+    // Daily reminder, once per local day after the chosen time; clear when finished.
     if local.time() >= rules.daily {
-        let unfinished = match game.kind {
-            "genshin" => int("finished_task_num")
-                .zip(int("total_task_num"))
-                .filter(|(done, total)| done < total),
-            _ => int("current_train_score")
-                .zip(int("max_train_score"))
-                .filter(|(done, total)| done < total),
+        let progress = match game.kind {
+            "genshin" => int("finished_task_num").zip(int("total_task_num")),
+            _ => int("current_train_score").zip(int("max_train_score")),
         };
-        if let Some((done, total)) = unfinished {
+        if let Some((done, total)) = progress {
             let key = format!("{}:daily:{}", game.account, local.date_naive());
-            out.push(Outcome::Fire(
-                base("daily_unfinished", key).with("progress", format!("{done}/{total}")),
-            ));
+            if done < total {
+                out.push(Outcome::Fire(
+                    base("daily_unfinished", key).with("progress", format!("{done}/{total}")),
+                ));
+            } else {
+                out.push(Outcome::Clear(key));
+            }
         }
     }
 
-    // Weekly reminder, Sundays after the chosen time, once per ISO week.
+    // Weekly reminder, Sundays after the chosen time, once per ISO week; clear when finished.
     if local.weekday() == Weekday::Sun && local.time() >= rules.weekly {
         let mut items = Vec::new();
+        let has_weekly_data = int("remain_resin_discount_num").is_some()
+            || int("weekly_cocoon_cnt").is_some()
+            || int("current_rogue_score")
+                .zip(int("max_rogue_score"))
+                .is_some();
         if int("remain_resin_discount_num").is_some_and(|left| left > 0) {
             items.push(word("weekly_boss", language));
         }
@@ -205,13 +210,15 @@ pub(super) fn evaluate(
         {
             items.push(word("simulated_universe", language));
         }
+        let week = local.iso_week();
+        let key = format!("{}:weekly:{}-{}", game.account, week.year(), week.week());
         if !items.is_empty() {
-            let week = local.iso_week();
-            let key = format!("{}:weekly:{}-{}", game.account, week.year(), week.week());
             let separator = if language == "en" { ", " } else { "、" };
             out.push(Outcome::Fire(
                 base("weekly_unfinished", key).with("items", items.join(separator)),
             ));
+        } else if has_weekly_data {
+            out.push(Outcome::Clear(key));
         }
     }
     out
@@ -458,7 +465,7 @@ mod tests {
             ))
             .is_empty()
         );
-        // Star Rail weekly items.
+        // Star Rail weekly items (daily finished -> clears daily, fires weekly).
         let hsr = json!({"current_train_score": 500, "max_train_score": 500, "weekly_cocoon_cnt": 0, "current_rogue_score": 100, "max_rogue_score": 14000});
         let game = Game {
             account,
@@ -474,7 +481,12 @@ mod tests {
             "en",
         );
         assert_eq!(fired(&outcomes), ["weekly_unfinished"]);
-        let Outcome::Fire(weekly) = &outcomes[0] else {
+        assert!(outcomes.contains(&Outcome::Clear(format!("{account}:daily:2026-10-25"))));
+        let Outcome::Fire(weekly) = outcomes
+            .iter()
+            .find(|o| matches!(o, Outcome::Fire(_)))
+            .unwrap()
+        else {
             unreachable!()
         };
         assert!(

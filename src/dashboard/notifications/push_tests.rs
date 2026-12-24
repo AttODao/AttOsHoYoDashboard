@@ -1,5 +1,5 @@
-//! Web Push crypto against the RFC vectors, subscription rules, and wake-ups sent to local
-//! mock push servers (404/410 drop the subscription).
+//! Web Push crypto against the RFC vectors, subscription rules, direct encrypted notice and
+//! silent dismiss delivery, 413/400 retention, backoff bypass, and synchronous live test probes.
 use super::*;
 use crate::dashboard::{
     db::entities::app_notification, notifications::Notice, test_support::TestDatabase,
@@ -109,6 +109,39 @@ fn hkdf_matches_rfc_5869_case_1() {
     );
 }
 
+#[test]
+fn topic_and_backoff_bypass_follow_rfc_and_fresh_notice_rules() {
+    let t = topic("00000000-0000-0000-0000-000000000001:resource_full");
+    assert_eq!(t.len(), 32);
+    assert!(
+        t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    );
+    assert_eq!(
+        t,
+        topic("00000000-0000-0000-0000-000000000001:resource_full")
+    );
+    assert_ne!(
+        t,
+        topic("00000000-0000-0000-0000-000000000001:resource_near_cap")
+    );
+
+    let tracker = BackoffTracker::default();
+    let id = Uuid::new_v4();
+    let t0 = Instant::now();
+    tracker.record_failure(id, t0, Some(300));
+    // Immediately after failure, normal and new notices wait at least 5 seconds.
+    assert!(tracker.should_skip(id, t0 + Duration::from_secs(2), false, false));
+    assert!(tracker.should_skip(id, t0 + Duration::from_secs(2), true, false));
+    // Live test probes always bypass backoff immediately.
+    assert!(!tracker.should_skip(id, t0 + Duration::from_secs(1), false, true));
+    // After 5 seconds, a brand-new notice bypasses the stale 300s backoff.
+    assert!(tracker.should_skip(id, t0 + Duration::from_secs(6), false, false));
+    assert!(!tracker.should_skip(id, t0 + Duration::from_secs(6), true, false));
+    tracker.record_success(id);
+    assert!(!tracker.should_skip(id, t0 + Duration::from_secs(1), false, false));
+}
+
 /// A user agent's Web Push key pair and auth secret, as the app creates them.
 struct Receiver {
     key: EcKey<Private>,
@@ -156,7 +189,7 @@ impl Receiver {
         let nonce = hkdf(salt, &ikm, b"Content-Encoding: nonce\0", 12).unwrap();
         let record = &body[21 + id_len..];
         let (ciphertext, tag) = record.split_at(record.len() - 16);
-        decrypt_aead(
+        let mut plain = decrypt_aead(
             Cipher::aes_128_gcm(),
             &cek,
             Some(&nonce),
@@ -164,7 +197,9 @@ impl Receiver {
             ciphertext,
             tag,
         )
-        .unwrap()
+        .unwrap();
+        assert_eq!(plain.pop(), Some(2));
+        plain
     }
 }
 
@@ -261,6 +296,8 @@ async fn device(db: &sea_orm::DatabaseConnection, user: Uuid, sealed: Option<Vec
         created_at: Set(Utc::now()),
         last_seen_at: Set(Utc::now()),
         push_subscription: Set(sealed),
+        token_hash: Set(Some(Sha256::digest(id.as_bytes()).to_vec())),
+        ..Default::default()
     }
     .insert(db)
     .await
@@ -279,17 +316,16 @@ fn sealed(device: Uuid, input: &PushInput) -> Vec<u8> {
     .unwrap()
 }
 
-async fn subscription(db: &sea_orm::DatabaseConnection, device: Uuid) -> Option<Vec<u8>> {
+async fn row(db: &sea_orm::DatabaseConnection, device: Uuid) -> app_device::Model {
     app_device::Entity::find_by_id(device)
         .one(db)
         .await
         .unwrap()
         .unwrap()
-        .push_subscription
 }
 
 #[tokio::test]
-async fn notices_wake_subscribed_installations_and_gone_subscriptions_are_dropped() {
+async fn notices_send_direct_encrypted_payloads_dismiss_silently_and_keep_413_subscriptions() {
     let fixture = TestDatabase::new().await;
     let (accounts, admin) = fixture.ready_admin().await;
     let db = &fixture.db;
@@ -303,38 +339,49 @@ async fn notices_wake_subscribed_installations_and_gone_subscriptions_are_droppe
     let (ok_url, ok_seen) = push_server(201).await;
     let (gone_url, gone_seen) = push_server(410).await;
     let (missing_url, _) = push_server(404).await;
+    let (unauth_url, _) = push_server(401).await;
+    let (too_big_url, too_big_seen) = push_server(413).await;
+    let (bad_req_url, _) = push_server(400).await;
     let (broken_url, broken_seen) = push_server(500).await;
 
     let polling = device(db, user, None).await;
     let ok = device(db, user, None).await;
     let gone = device(db, user, None).await;
     let missing = device(db, user, None).await;
+    let unauth = device(db, user, None).await;
+    let too_big = device(db, user, None).await;
+    let bad_req = device(db, user, None).await;
     let broken = device(db, user, None).await;
     let unreadable = device(db, user, Some(vec![1, 2, 3])).await;
     for (id, url) in [
         (ok, &ok_url),
         (gone, &gone_url),
         (missing, &missing_url),
+        (unauth, &unauth_url),
+        (too_big, &too_big_url),
+        (bad_req, &bad_req_url),
         (broken, &broken_url),
     ] {
-        let row = app_device::Entity::find_by_id(id)
-            .one(db)
-            .await
-            .unwrap()
-            .unwrap();
+        let device_row = row(db, id).await;
         notifications
-            .store_push(&row, Some(sealed(id, &receiver.input(url))))
+            .store_push(&device_row, Some(sealed(id, &receiver.input(url))))
             .await
             .unwrap();
     }
 
+    let notice = Notice::new("resource_full", "acc1:resource_full")
+        .with("resource", "天然樹脂")
+        .with("game", "原神")
+        .with("uid", "800000001")
+        .with("current", "200")
+        .with("max", "200");
     assert!(
         notifications
-            .send_to_app(user, &Notice::new("cookie_invalid", "cookie:1"), "ja")
+            .send_to_app(user, &notice, "ja")
             .await
             .unwrap()
     );
-    // The notice is in the inbox before any push, so the woken app finds it.
+    // The notice is in the inbox before any push, so inbox polling remains a fallback.
     assert_eq!(
         app_notification::Entity::find()
             .filter(app_notification::Column::UserId.eq(user))
@@ -347,13 +394,20 @@ async fn notices_wake_subscribed_installations_and_gone_subscriptions_are_droppe
     assert_eq!(requests.len(), 1);
     let (head, body) = &requests[0];
     assert!(head.starts_with("post /up/synthetic?up=1 "));
+    let expected_topic = format!(
+        "topic: {}",
+        topic("acc1:resource_full").to_ascii_lowercase()
+    );
     for expected in [
         "content-encoding: aes128gcm",
-        "ttl: 3600",
-        "urgency: normal",
-        "topic: ahd-inbox",
+        "ttl: 86400",
+        "urgency: high",
+        expected_topic.as_str(),
     ] {
-        assert!(head.lines().any(|line| line == expected), "{expected}");
+        assert!(
+            head.lines().any(|line| line == expected),
+            "{expected} in:\n{head}"
+        );
     }
     let authorization = head
         .lines()
@@ -363,38 +417,103 @@ async fn notices_wake_subscribed_installations_and_gone_subscriptions_are_droppe
         authorization
             .ends_with(&format!(", k={}", public_key(&key()).unwrap()).to_ascii_lowercase())
     );
-    // Only the app can read the wake-up, and it names no notice.
-    assert_eq!(receiver.decrypt(body), b"{\"type\":\"inbox\"}\x02");
-    assert!(!body.windows(6).any(|w| w == b"cookie"));
+    // Ciphertext hides plaintext, and decryption yields the full direct payload.
+    assert!(!body.windows(9).any(|w| w == b"800000001"));
+    let decrypted: DirectPayload = serde_json::from_slice(&receiver.decrypt(body)).unwrap();
+    assert_eq!(decrypted.kind_type, "notice");
+    assert_eq!(decrypted.kind, "resource_full");
+    assert_eq!(decrypted.subject, "acc1:resource_full");
+    assert_eq!(decrypted.channel, "ahd_ch_game");
+    assert_eq!(
+        decrypted.title.as_deref(),
+        Some("天然樹脂が上限に達しました")
+    );
+    assert_eq!(decrypted.link.as_deref(), Some("/dashboard"));
+    assert!(!decrypted.dismiss);
+
     assert_eq!(gone_seen.lock().unwrap().len(), 1);
+    assert_eq!(too_big_seen.lock().unwrap().len(), 1);
     assert_eq!(broken_seen.lock().unwrap().len(), 1);
 
-    assert!(subscription(db, ok).await.is_some());
-    assert!(subscription(db, broken).await.is_some());
-    for dropped in [gone, missing, unreadable] {
-        assert_eq!(subscription(db, dropped).await, None);
+    // 2xx stamps push_ok_at and clears push_error.
+    let ok_row = row(db, ok).await;
+    assert!(ok_row.push_subscription.is_some());
+    assert!(ok_row.push_ok_at.is_some());
+    assert_eq!(ok_row.push_error, None);
+
+    // 413 and 400 DO NOT wipe valid push subscriptions; they record push_error only.
+    for (id, expected_err) in [
+        (too_big, "http_413"),
+        (bad_req, "http_400"),
+        (broken, "http_500"),
+    ] {
+        let r = row(db, id).await;
+        assert!(
+            r.push_subscription.is_some(),
+            "subscription must survive {expected_err}"
+        );
+        assert_eq!(r.push_error.as_deref(), Some(expected_err));
     }
-    assert_eq!(subscription(db, polling).await, None);
+    // 404/410/401 and unreadable subscriptions are dropped.
+    for dropped in [gone, missing, unauth, unreadable] {
+        assert_eq!(row(db, dropped).await.push_subscription, None);
+    }
+    assert_eq!(row(db, polling).await.push_subscription, None);
     assert_eq!(
         notifications.push_outcomes(),
-        [("sent", 1), ("gone", 3), ("failed", 1)]
+        [("sent", 1), ("gone", 4), ("failed", 3)]
     );
 
-    // A gone report for a subscription the app has replaced meanwhile keeps the new one.
-    let before = app_device::Entity::find_by_id(ok)
-        .one(db)
+    // Silent dismiss sends dismiss: true with Urgency: high, TTL: 3600, and the SAME Topic!
+    notifications
+        .dismiss_on_app(user, "acc1:resource_full")
+        .await;
+    let requests = ok_seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    let (dismiss_head, dismiss_body) = &requests[1];
+    for expected in ["ttl: 3600", "urgency: high", expected_topic.as_str()] {
+        assert!(
+            dismiss_head.lines().any(|line| line == expected),
+            "{expected} in:\n{dismiss_head}"
+        );
+    }
+    let dismissed: DirectPayload = serde_json::from_slice(&receiver.decrypt(dismiss_body)).unwrap();
+    assert!(dismissed.dismiss);
+    assert_eq!(dismissed.subject, "acc1:resource_full");
+
+    // Synchronous test_app_device returns live push status for ok, failing, gone, and unsubscribed.
+    let ok_test = notifications.test_app_device(&admin, ok).await.unwrap();
+    assert!(ok_test.delivered_to_fcm);
+    assert_eq!(ok_test.push_state, "ok");
+    assert_eq!(ok_test.error, None);
+
+    let broken_test = notifications.test_app_device(&admin, broken).await.unwrap();
+    assert!(!broken_test.delivered_to_fcm);
+    assert_eq!(broken_test.push_state, "failing");
+    assert_eq!(broken_test.error.as_deref(), Some("http_500"));
+
+    let polling_test = notifications
+        .test_app_device(&admin, polling)
         .await
-        .unwrap()
         .unwrap();
+    assert!(!polling_test.delivered_to_fcm);
+    assert_eq!(polling_test.push_state, "none");
+    assert_eq!(polling_test.error.as_deref(), Some("no_subscription"));
+
+    // A gone report for a subscription the app has replaced meanwhile keeps the new one.
+    let before = row(db, ok).await;
     let replaced = sealed(ok, &receiver.input(&ok_url));
     notifications
         .store_push(&before, Some(replaced.clone()))
         .await
         .unwrap();
-    notifications.drop_gone_push(&before).await.unwrap();
-    assert_eq!(subscription(db, ok).await, Some(replaced));
+    notifications
+        .drop_gone_push(&before, "http_410")
+        .await
+        .unwrap();
+    assert_eq!(row(db, ok).await.push_subscription, Some(replaced));
 
-    // Account lifecycle: every subscription of the user goes, other users keep theirs.
+    // Account lifecycle: every subscription AND device token of the user goes; other users keep theirs.
     let other_user = accounts
         .create_user(
             &admin,
@@ -405,8 +524,12 @@ async fn notices_wake_subscribed_installations_and_gone_subscriptions_are_droppe
         .unwrap();
     let other = device(db, other_user.id, Some(vec![9])).await;
     revoke_all(db, user).await.unwrap();
-    for id in [ok, broken] {
-        assert_eq!(subscription(db, id).await, None);
+    for id in [ok, broken, too_big] {
+        let r = row(db, id).await;
+        assert_eq!(r.push_subscription, None);
+        assert_eq!(r.token_hash, None);
     }
-    assert_eq!(subscription(db, other).await, Some(vec![9]));
+    let other_row = row(db, other).await;
+    assert_eq!(other_row.push_subscription, Some(vec![9]));
+    assert!(other_row.token_hash.is_some());
 }

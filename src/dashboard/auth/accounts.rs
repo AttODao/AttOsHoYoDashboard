@@ -241,6 +241,7 @@ impl Accounts {
         Sessions::revoke_all(&tx, target).await?;
         super::passkeys::Passkeys::revoke_all(&tx, target).await?;
         super::api_tokens::ApiTokens::revoke_all(&tx, target).await?;
+        crate::dashboard::notifications::push::revoke_all(&tx, target).await?;
         record(&tx, Some(actor.user.id), target, "password_reset").await?;
         tx.commit().await?;
         Ok(())

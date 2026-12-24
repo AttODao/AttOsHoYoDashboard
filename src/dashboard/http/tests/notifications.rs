@@ -214,7 +214,7 @@ async fn app_devices_store_a_sealed_push_subscription_only_for_their_owner() {
     let response = call(&app, request("GET", &push, Some(&session), None)).await;
     assert_eq!(
         body(response).await,
-        json!({"vapid_public_key": vapid, "registered": true})
+        json!({"vapid_public_key": vapid, "registered": true, "push_ok_at": null, "push_error": null})
     );
     // Stored sealed: neither the endpoint nor the auth secret appears in the row.
     let row = app_device::Entity::find_by_id(id.parse::<Uuid>().unwrap())
@@ -265,6 +265,246 @@ async fn app_devices_store_a_sealed_push_subscription_only_for_their_owner() {
         call(&app, request("GET", &push, Some(&session), None)).await,
         StatusCode::NOT_FOUND,
         "not_found",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn device_tokens_reach_only_own_background_routes_and_rotate_or_revoke_cleanly() {
+    let db = TestDatabase::new().await;
+    let (accounts, admin) = db.ready_admin().await;
+    let app = app(accounts);
+    let session = cookie(&app, admin.user.id).await;
+    let base = "/api/v1/me/notifications/app-devices";
+
+    let first =
+        body(call(&app, request("POST", base, Some(&session), Some(json!({})))).await).await;
+    let first_id = first["id"].as_str().unwrap().to_owned();
+    let first_token = first["device_token"].as_str().unwrap().to_owned();
+    assert!(first_token.starts_with("ahdd_"));
+
+    let second =
+        body(call(&app, request("POST", base, Some(&session), Some(json!({})))).await).await;
+    let second_id = second["id"].as_str().unwrap().to_owned();
+
+    let bearer = |method: &str, path: &str, token: &str, payload: Option<Value>| {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        let body = match payload {
+            Some(v) => {
+                builder = builder.header(header::CONTENT_TYPE, "application/json");
+                Body::from(v.to_string())
+            }
+            None => Body::empty(),
+        };
+        builder.body(body).unwrap()
+    };
+
+    let subscription = json!({
+        "endpoint": "https://fcm.example.test/wp/synthetic",
+        "p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+        "auth": "BTBZMqHH6r4Tts7J_aSIgg",
+    });
+
+    // Own device push & inbox work with Bearer ahdd_* alone (no Cookie, no Origin).
+    let response = call(
+        &app,
+        bearer(
+            "PUT",
+            &format!("{base}/{first_id}/push"),
+            &first_token,
+            Some(subscription.clone()),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let response = call(
+        &app,
+        bearer(
+            "GET",
+            &format!("{base}/{first_id}/push"),
+            &first_token,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await["registered"], true);
+
+    let response = call(
+        &app,
+        bearer(
+            "GET",
+            &format!("{base}/{first_id}/inbox?after=0"),
+            &first_token,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // Own token CANNOT touch another device's push or inbox (403).
+    for (method, path, payload) in [
+        ("GET", format!("{base}/{second_id}/inbox"), None),
+        ("GET", format!("{base}/{second_id}/push"), None),
+        (
+            "PUT",
+            format!("{base}/{second_id}/push"),
+            Some(subscription.clone()),
+        ),
+        ("DELETE", format!("{base}/{second_id}/push"), None),
+    ] {
+        error(
+            call(&app, bearer(method, &path, &first_token, payload)).await,
+            StatusCode::FORBIDDEN,
+            "forbidden",
+        )
+        .await;
+    }
+
+    // Device token CANNOT reach interactive, account, mutation, token, or admin endpoints (403).
+    for (method, path, payload) in [
+        ("GET", "/api/v1/me".to_owned(), None),
+        ("GET", "/api/v1/me/notifications".to_owned(), None),
+        ("POST", base.to_owned(), Some(json!({}))),
+        ("DELETE", format!("{base}/{first_id}"), None),
+        ("POST", format!("{base}/{first_id}/token"), Some(json!({}))),
+        ("POST", format!("{base}/{first_id}/test"), Some(json!({}))),
+        ("GET", "/api/v1/admin/users".to_owned(), None),
+    ] {
+        error(
+            call(&app, bearer(method, &path, &first_token, payload)).await,
+            StatusCode::FORBIDDEN,
+            "forbidden",
+        )
+        .await;
+    }
+
+    // Mixing Bearer ahdd_* with a session Cookie is rejected (401).
+    let mut mixed = bearer(
+        "GET",
+        &format!("{base}/{first_id}/inbox"),
+        &first_token,
+        None,
+    );
+    mixed
+        .headers_mut()
+        .insert(header::COOKIE, session.parse().unwrap());
+    error(
+        call(&app, mixed).await,
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+    )
+    .await;
+
+    // DELETE .../push works with own device token.
+    let response = call(
+        &app,
+        bearer(
+            "DELETE",
+            &format!("{base}/{first_id}/push"),
+            &first_token,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    // Live test probe on unsubscribed device returns push_state = "none".
+    let response = call(
+        &app,
+        request(
+            "POST",
+            &format!("{base}/{first_id}/test"),
+            Some(&session),
+            Some(json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        body(response).await,
+        json!({"delivered_to_fcm": false, "push_state": "none", "error": "no_subscription"})
+    );
+
+    // Session rotates device token via POST .../token; old token stops working immediately.
+    let rotated = body(
+        call(
+            &app,
+            request(
+                "POST",
+                &format!("{base}/{first_id}/token"),
+                Some(&session),
+                Some(json!({})),
+            ),
+        )
+        .await,
+    )
+    .await;
+    let next_token = rotated["device_token"].as_str().unwrap().to_owned();
+    assert!(next_token.starts_with("ahdd_"));
+    assert_ne!(next_token, first_token);
+    error(
+        call(
+            &app,
+            bearer(
+                "GET",
+                &format!("{base}/{first_id}/inbox"),
+                &first_token,
+                None,
+            ),
+        )
+        .await,
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+    )
+    .await;
+    assert_eq!(
+        call(
+            &app,
+            bearer(
+                "GET",
+                &format!("{base}/{first_id}/inbox"),
+                &next_token,
+                None
+            )
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+
+    // Deleting the device revokes its token immediately.
+    assert_eq!(
+        call(
+            &app,
+            request(
+                "DELETE",
+                &format!("{base}/{first_id}"),
+                Some(&session),
+                None
+            )
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+    error(
+        call(
+            &app,
+            bearer(
+                "GET",
+                &format!("{base}/{first_id}/inbox"),
+                &next_token,
+                None,
+            ),
+        )
+        .await,
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
     )
     .await;
 }

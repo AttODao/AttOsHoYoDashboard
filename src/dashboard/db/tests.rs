@@ -66,7 +66,8 @@ async fn migrations_are_ordered_idempotent_and_reversible() {
             "m20261124_000018_redemption_no_game_account",
             "m20261124_000019_redemption_bulk_source",
             "m20261205_000020_hoyolab_renewal",
-            "m20261205_000021_hoyolab_renewed_at"
+            "m20261205_000021_hoyolab_renewed_at",
+            "m20261224_000022_app_device_closed_push"
         ]
     );
     migrations::Migrator::down(&fixture.db, None).await.unwrap();
@@ -205,7 +206,7 @@ async fn audit_requires_existing_subject_and_diagnostics_redact_credentials() {
 async fn app_event_choices_start_as_the_webhook_choices_and_revert_cleanly() {
     let fixture = TestDatabase::new().await;
     let db = &fixture.db;
-    migrations::Migrator::down(db, Some(11)).await.unwrap();
+    migrations::Migrator::down(db, Some(12)).await.unwrap();
     let owner = insert_user(db, "owner").await;
     db.execute_unprepared(&format!(
         "INSERT INTO notification_settings (user_id, webhook_format, language, events) \
@@ -258,7 +259,7 @@ async fn app_event_choices_start_as_the_webhook_choices_and_revert_cleanly() {
         .await
         .is_err()
     );
-    migrations::Migrator::down(db, Some(11)).await.unwrap();
+    migrations::Migrator::down(db, Some(12)).await.unwrap();
     let column = db
         .query_one_raw(Statement::from_string(
             DbBackend::Postgres,
@@ -369,7 +370,7 @@ async fn redemption_code_schema_checks_values_and_reverts_cleanly() {
         "`available` is derived, never stored"
     );
     // The code-redemption migrations are undone first.
-    migrations::Migrator::down(db, Some(6)).await.unwrap();
+    migrations::Migrator::down(db, Some(7)).await.unwrap();
     let left = db
         .query_one_raw(Statement::from_string(
             DbBackend::Postgres,
@@ -496,7 +497,7 @@ async fn code_redemption_schema_checks_values_and_reverts_cleanly() {
         count("SELECT count(*) AS n FROM redemption_code_rejections").await,
         1
     );
-    migrations::Migrator::down(db, Some(5)).await.unwrap();
+    migrations::Migrator::down(db, Some(6)).await.unwrap();
     assert_eq!(
         count(
             "SELECT count(*) AS n FROM information_schema.columns \
@@ -556,7 +557,7 @@ async fn no_game_account_is_a_ledger_state_and_reverts_to_pending() {
          updated_at) VALUES ('{account}', 'OTHERCODE', 'manual', 'account_missing', now(), now())"
     );
     assert!(db.execute_unprepared(&bad).await.is_err());
-    migrations::Migrator::down(db, Some(4)).await.unwrap();
+    migrations::Migrator::down(db, Some(5)).await.unwrap();
     // Undone: the row waits again (its number stays), and the state is refused.
     let row = state().await;
     assert_eq!(row.try_get::<String>("", "state").unwrap(), "pending");
@@ -601,7 +602,7 @@ async fn bulk_is_a_ledger_source_and_reverts_to_catalogue_rows() {
          updated_at) VALUES ('{account}', 'OTHERCODE', 'pasted', 'pending', now(), now())"
     );
     assert!(db.execute_unprepared(&bad).await.is_err());
-    migrations::Migrator::down(db, Some(3)).await.unwrap();
+    migrations::Migrator::down(db, Some(4)).await.unwrap();
     // Undone: the waiting row goes, the answered one stays as a catalogue row.
     let rows = db
         .query_all_raw(Statement::from_string(
@@ -671,12 +672,59 @@ async fn renewal_columns_start_off_refuse_a_contradiction_and_revert_cleanly() {
     ))
     .await
     .unwrap();
-    migrations::Migrator::down(db, Some(2)).await.unwrap();
+    migrations::Migrator::down(db, Some(3)).await.unwrap();
     let column = db
         .query_one_raw(Statement::from_string(
             DbBackend::Postgres,
             "SELECT count(*) AS n FROM information_schema.columns \
              WHERE table_name = 'hoyolab_accounts' AND column_name LIKE 'renewal_%'",
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(column.try_get::<i64>("", "n").unwrap(), 0);
+    migrations::Migrator::up(db, None).await.unwrap();
+}
+
+#[tokio::test]
+async fn app_device_closed_push_columns_enforce_unique_non_null_token_hash_and_revert_cleanly() {
+    let fixture = TestDatabase::new().await;
+    let db = &fixture.db;
+    let owner = insert_user(db, "owner").await;
+    let d1 = Uuid::new_v4();
+    let d2 = Uuid::new_v4();
+    let d3 = Uuid::new_v4();
+    // Multiple NULL token_hash rows are allowed (legacy pre-upgrade devices).
+    db.execute_unprepared(&format!(
+        "INSERT INTO app_devices (id, user_id, created_at, last_seen_at) VALUES \
+         ('{d1}', '{}', now(), now()), \
+         ('{d2}', '{}', now(), now())",
+        owner.id, owner.id
+    ))
+    .await
+    .unwrap();
+    // Non-NULL token_hash must be unique across devices.
+    db.execute_unprepared(&format!(
+        "UPDATE app_devices SET token_hash = decode('0123456789abcdef', 'hex'), \
+         push_error = 'http_503', push_ok_at = now() WHERE id = '{d1}'"
+    ))
+    .await
+    .unwrap();
+    assert!(
+        db.execute_unprepared(&format!(
+            "INSERT INTO app_devices (id, user_id, created_at, last_seen_at, token_hash) \
+             VALUES ('{d3}', '{}', now(), now(), decode('0123456789abcdef', 'hex'))",
+            owner.id
+        ))
+        .await
+        .is_err()
+    );
+    migrations::Migrator::down(db, Some(1)).await.unwrap();
+    let column = db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT count(*) AS n FROM information_schema.columns \
+             WHERE table_name = 'app_devices' AND column_name IN ('token_hash', 'push_error', 'push_ok_at')",
         ))
         .await
         .unwrap()

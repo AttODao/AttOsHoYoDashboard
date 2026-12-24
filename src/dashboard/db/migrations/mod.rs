@@ -1,6 +1,7 @@
 //! Ordered migration registry; names and schema live in their individual migrations.
 mod account_activity;
 mod api_tokens;
+mod app_device_closed_push;
 mod app_device_push;
 mod app_notification_events;
 mod app_notifications;
@@ -50,6 +51,7 @@ impl MigratorTrait for Migrator {
             Box::new(redemption_bulk_source::RedemptionBulkSource),
             Box::new(hoyolab_renewal::HoyolabRenewal),
             Box::new(hoyolab_renewed_at::HoyolabRenewedAt),
+            Box::new(app_device_closed_push::AppDeviceClosedPush),
         ]
     }
 }
